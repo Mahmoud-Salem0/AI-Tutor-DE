@@ -138,18 +138,18 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
   let lastStatus = 502;
   let lastDetail = '';
 
-  const tryModel = async (modelId) => {
+  const tryModel = async (modelId, bodyToUse = requestBody) => {
     const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(bodyToUse)
     });
     if (resp.ok) {
       cachedWorkingGeminiModel = modelId;
       return { ok: true, modelId, data: await resp.json() };
     }
-    let detail = '';
+    if (resp.status === 400 && bodyToUse?.generationConfig?.thinkingConfig) { const { thinkingConfig, ...rest } = bodyToUse.generationConfig; return tryModel(modelId, { ...bodyToUse, generationConfig: rest }); } let detail = '';
     try {
       const errJson = await resp.json();
       detail = errJson?.error?.message || '';
@@ -223,7 +223,7 @@ export async function handleTutorRequest(payload, env = process.env) {
           contents,
           generationConfig: {
             temperature: mode === 'translate' ? 0.2 : 0.65,
-            responseMimeType: 'application/json'
+            maxOutputTokens: 650, thinkingConfig: { thinkingBudget: 0 }, responseMimeType: 'application/json'
           }
         }
       });
