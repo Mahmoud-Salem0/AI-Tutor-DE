@@ -25,6 +25,7 @@ export function computeEndpointDelayMs(text, isFinal = false) {
 
 export class LiveVoiceSession {
   constructor(callbacks = {}) {
+    this._userAborted = false;
     this.cb = callbacks;
     this.active = false;
     this.paused = false;
@@ -329,6 +330,7 @@ export class LiveVoiceSession {
   }
 
   interruptAiSpeech(notifyBargeIn = true) {
+    this._userAborted = true;
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -424,6 +426,7 @@ export class LiveVoiceSession {
   }
 
   async _processUserTurn(userText, eotDelayMs = 0) {
+    this._userAborted = false;
     this._pauseRecognitionForSpeech();
     this.cb.onUserTurn?.(userText);
     this.history.push({ role: 'user', text: userText });
@@ -439,7 +442,7 @@ export class LiveVoiceSession {
     };
 
     this.abortController = new AbortController();
-    const reqTimer = setTimeout(() => this.abortController?.abort(), 16000);
+    const reqTimer = setTimeout(() => this.abortController?.abort(), 9000);
 
     let streamedText = '';
     let streamedCount = 0;
@@ -539,7 +542,7 @@ export class LiveVoiceSession {
         }
       }
     } catch (err) {
-      if (err?.name === 'AbortError' && !this.active) {
+      if (err?.name === 'AbortError' &&this._userAborted) {
         clearTimeout(reqTimer);
         return;
       }
@@ -547,6 +550,10 @@ export class LiveVoiceSession {
 
     // Fallback to POST /api/tutor (mode: 'chat')
     try {
+    clearTimeout(reqTimer);
+    if (this._userAborted) return;
+    this.abortController = new AbortController();
+   this._fallbackTimer = setTimeout(() => this.abortController?.abort(), 16000);
       const resp = await fetch('/api/tutor', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -608,6 +615,7 @@ export class LiveVoiceSession {
       this._resumeRecognitionAfterSpeech();
     } finally {
       clearTimeout(reqTimer);
+      clearTimeout(this._fallbackTimer);
     }
   }
 
