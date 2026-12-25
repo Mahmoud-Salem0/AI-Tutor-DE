@@ -214,7 +214,7 @@ function renderDashboard(container) {
       </div>
       <div class="card">
         <div class="muted">Lernserie &amp; XP</div>
-        <div class="kpi-value">${appState.streakDays} Tage · ${appState.xp} XP</div>
+        <div class="kpi-value">${appState.streakDays} ${appState.streakDays === 1 ? 'Tag' : 'Tage'} · ${appState.xp} XP</div>
         <div class="muted">Heute: ${appState.todayMinutes} / ${appState.dailyGoalMinutes} Min.</div>
       </div>
       <div class="card">
@@ -1530,10 +1530,10 @@ function renderAssessment(container) {
 /* ==========================================================================
    INITIALIZATION
    ========================================================================== */
-async function bootstrap() {
+function bootstrap() {
   applyTheme(appState.theme);
   initEmbedMode();
-  await detectBackendStatus();
+  
 
   const levelEl = document.getElementById('select-level');
   if (levelEl) {
@@ -1578,6 +1578,7 @@ async function bootstrap() {
   }
 
   setActiveNav('dashboard');
+  detectBackendStatus().catch(() => {});
 }
 
 bootstrap();
