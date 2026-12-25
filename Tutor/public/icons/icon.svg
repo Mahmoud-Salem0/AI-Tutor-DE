@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DeutschMeister AI">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e40af" />
+      <stop offset="100%" stop-color="#0f766e" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="36" y="36" width="440" height="440" rx="88" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="6" />
+  <text x="256" y="294" text-anchor="middle" fill="#ffffff" font-family="Plus Jakarta Sans, Inter, Segoe UI, Arial, sans-serif" font-size="196" font-weight="800" letter-spacing="-8">DM</text>
+  <rect x="164" y="346" width="184" height="14" rx="7" fill="#34d399" />
+</svg>
