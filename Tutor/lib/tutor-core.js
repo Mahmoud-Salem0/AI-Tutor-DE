@@ -9,7 +9,7 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 40;
 const ipHits = new Map();
 let cachedWorkingGeminiModel = '';
-
+export function getGeminiCandidateModels(envModel = '') { return Array.from(new Set([envModel, cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))); }
 export function checkRateLimit(ip = 'local') {
   const now = Date.now();
   const entry = ipHits.get(ip) || { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
