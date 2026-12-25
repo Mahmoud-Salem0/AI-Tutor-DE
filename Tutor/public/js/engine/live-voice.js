@@ -343,7 +343,7 @@ export class LiveVoiceSession {
     this.history.push({ role: 'user', text: userText });
     this.setState('thinking', 'DeutschMeister überlegt …');
 
-    this.abortController = new AbortController();
+    this.abortController = new AbortController(); const reqTimer = setTimeout(() => this.abortController?.abort(), 15000);
     try {
       const resp = await fetch('/api/tutor-stream', {
         method: 'POST',
@@ -405,11 +405,11 @@ export class LiveVoiceSession {
         }
       }
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name !== 'AbortError') { try { const fb = await fetch('/api/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'chat', message: userText, level: this.level, helpLang: this.helpLang, scenario: this.scenario, correctionMode: this.correctionMode, learnerProfile: { weaknesses: this.learnerWeaknesses }, history: this.history.slice(-10) }) }); const fbJson = await fb.json(); if (fb.ok && fbJson?.mode === 'live-ai' && fbJson?.data) { const d = fbJson.data; const replyDe = [d.replyDe, d.followUpDe].filter(Boolean).join(' ').trim(); this.history.push({ role: 'assistant', text: replyDe }); this.cb.onAssistantComplete?.({ provider: fbJson.provider || '', model: fbJson.model || '', replyDe, replySupport: d.replySupport || '', introducedVocab: d.introducedVocab || [], corrections: Array.isArray(d.corrections) ? d.corrections : [] }); if (this.autoSpeak && replyDe) this._enqueueTts(replyDe); else if (this.active && !this.paused) { this.setState('listening', 'Du bist dran — sprich einfach weiter!'); this._resumeRecognitionAfterSpeech(); } else { this.setState('idle', 'Bereit für deine nächste Antwort.'); } return; } } catch {} } if (err.name === 'AbortError') { this.setState(this.active && !this.paused ? 'listening' : 'idle', 'Zeitüberschreitung — bitte erneut versuchen.'); this._resumeRecognitionAfterSpeech(); return; }
       this.cb.onUnconfiguredOrError?.({ mode: 'error', error: `Verbindungsfehler zum KI-Stream (${err.message}).` });
       this.setState(this.active && !this.paused ? 'listening' : 'idle', 'Bereit für deine nächste Nachricht.');
       this._resumeRecognitionAfterSpeech();
-    }
+    } finally { clearTimeout(reqTimer); }
   }
 
   _enqueueTts(text) {
