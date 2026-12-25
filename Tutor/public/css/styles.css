@@ -81,6 +81,9 @@ html, body {
 body.embed-mode .app-shell {
   grid-template-columns: 220px 1fr;
 }
+body.embed-mode .sidebar-footer {
+   padding-bottom: 44px;
+}
 
 .sidebar {
   background: var(--surface);
@@ -370,7 +373,9 @@ select:focus, input:focus, textarea:focus, button:focus-visible {
 
 /* Buttons */
 .btn {
-  display: inline-flex;
+  white-space: nowrap;
+   flex-shrink: 0;
+   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
