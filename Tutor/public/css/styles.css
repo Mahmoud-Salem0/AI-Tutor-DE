@@ -1776,6 +1776,12 @@ body.embed-mode .sidebar .nav-item {
   background: var(--danger) !important;
   color: #fff !important;
 }
+.btn-interrupt-active {
+  background: var(--cta) !important;
+  color: #fff !important;
+  border-color: var(--cta) !important;
+  box-shadow: 0 0 0 3px var(--cta-soft);
+}
 
 /* Responsive Table & Modal Safety */
 .table-scroll, .admin-table-wrap {
@@ -1807,6 +1813,16 @@ body.embed-mode .sidebar .nav-item {
   }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .voice-controls-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .voice-controls-row .btn {
+    min-height: 44px;
+    justify-content: center;
   }
 }
 
