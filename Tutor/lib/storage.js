@@ -106,7 +106,70 @@ export function getUserLogDirs(userId, customDir = '') {
   };
 }
 
+let pgPoolPromise = null;
+let pgSchemaReady = false;
+
+function getPostgresUrl() {
+  if (activeBaseDir) return '';
+  return process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || '';
+}
+
+function toStorageKey(filePath) {
+  const base = resolveBaseDir(activeBaseDir);
+  const rel = path.relative(base, filePath).replace(/\\/g, '/');
+  return rel.startsWith('..') ? filePath.replace(/\\/g, '/') : rel;
+}
+
+async function getPgPool() {
+  const url = getPostgresUrl();
+  if (!url) return null;
+  if (!pgPoolPromise) {
+    pgPoolPromise = (async () => {
+      const mod = await import('pg');
+      const Pool = mod.Pool || mod.default?.Pool;
+      const isLocal = /localhost|127\.0\.0\.1/i.test(url);
+      const pool = new Pool({
+        connectionString: url,
+        max: 5,
+        idleTimeoutMillis: 15000,
+        connectionTimeoutMillis: 8000,
+        ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } })
+      });
+      return pool;
+    })().catch((err) => {
+      pgPoolPromise = null;
+      throw err;
+    });
+  }
+  const pool = await pgPoolPromise;
+  if (!pgSchemaReady) {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS tutor_kv_store (
+        key TEXT PRIMARY KEY,
+        value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS tutor_event_logs (
+        id BIGSERIAL PRIMARY KEY,
+        bucket TEXT NOT NULL,
+        payload JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_tutor_event_logs_bucket_id ON tutor_event_logs (bucket, id DESC);
+    `);
+    pgSchemaReady = true;
+  }
+  return pool;
+}
+
 async function readJsonFile(filePath, fallback) {
+  const pool = await getPgPool();
+  if (pool) {
+    const key = toStorageKey(filePath);
+    const res = await pool.query('SELECT value FROM tutor_kv_store WHERE key = $1', [key]);
+    if (res.rows.length > 0) return res.rows[0].value;
+    return typeof fallback === 'function' ? fallback() : JSON.parse(JSON.stringify(fallback));
+  }
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     return JSON.parse(raw);
@@ -116,6 +179,17 @@ async function readJsonFile(filePath, fallback) {
 }
 
 async function writeJsonAtomic(filePath, data) {
+  const pool = await getPgPool();
+  if (pool) {
+    const key = toStorageKey(filePath);
+    await pool.query(
+      `INSERT INTO tutor_kv_store (key, value, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [key, JSON.stringify(data)]
+    );
+    return;
+  }
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
@@ -123,12 +197,18 @@ async function writeJsonAtomic(filePath, data) {
 }
 
 async function appendJsonl(filePath, record) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
   const safe = sanitizeForLog({
     timestamp: new Date().toISOString(),
     version: '2.0.0',
     ...record
   });
+  const pool = await getPgPool();
+  if (pool) {
+    const bucket = toStorageKey(path.dirname(filePath));
+    await pool.query('INSERT INTO tutor_event_logs (bucket, payload) VALUES ($1, $2::jsonb)', [bucket, JSON.stringify(safe)]);
+    return;
+  }
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.appendFile(filePath, `${JSON.stringify(safe)}\n`, 'utf8');
 }
 
@@ -246,6 +326,15 @@ export async function writeUserRecord(userId, folderKey, filename, data) {
 export async function listUserRecords(userId, folderKey, limit = 50) {
   const dirs = getUserLogDirs(userId);
   const dirPath = dirs[folderKey];
+  const pool = await getPgPool();
+  if (pool) {
+    const prefix = `${toStorageKey(dirPath)}/`;
+    const res = await pool.query(
+      'SELECT value FROM tutor_kv_store WHERE key LIKE $1 ORDER BY key DESC LIMIT $2',
+      [`${prefix}%`, Math.max(1, Math.min(200, limit))]
+    );
+    return res.rows.map((r) => r.value).filter(Boolean);
+  }
   try {
     const entries = await fs.readdir(dirPath);
     const jsonFiles = entries.filter((f) => f.endsWith('.json')).sort().reverse().slice(0, limit);
@@ -362,6 +451,15 @@ export async function updateImprovementStatus(id, status, adminUserId) {
 }
 
 export async function readRecentJsonl(dirPath, limit = 50) {
+  const pool = await getPgPool();
+  if (pool) {
+    const bucket = toStorageKey(dirPath);
+    const res = await pool.query(
+      'SELECT payload FROM tutor_event_logs WHERE bucket = $1 ORDER BY id DESC LIMIT $2',
+      [bucket, Math.max(1, Math.min(200, limit))]
+    );
+    return res.rows.map((r) => r.payload).filter(Boolean);
+  }
   try {
     const files = (await fs.readdir(dirPath)).filter((f) => f.endsWith('.jsonl')).sort().reverse();
     const rows = [];
