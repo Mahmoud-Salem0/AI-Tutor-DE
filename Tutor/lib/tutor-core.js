@@ -12,7 +12,7 @@ let cachedWorkingGeminiModel = '';
 export function getGeminiCandidateModels(envModel = '') {
   return Array.from(
     new Set(
-      [envModel, cachedWorkingGeminiModel, 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.5-flash']
+      [envModel, cachedWorkingGeminiModel, 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-latest']
         .map((m) => String(m || '').trim().replace(/^models\//, ''))
         .filter(Boolean)
     )
@@ -195,9 +195,11 @@ async function discoverGeminiFlashModel(modelsBase, apiKey) {
       .map((m) => String(m.name || '').replace(/^models\//, ''))
       .filter((id) => /^gemini-/i.test(id) && !/embedding|tts|image|audio|vision|robotics|computer-use|aqa/i.test(id));
     return (
-      eligible.find((id) => /flash-latest/i.test(id)) ||
+      eligible.find((id) => /gemini-3\.5-flash-lite/i.test(id)) ||
+      eligible.find((id) => /gemini-3.*flash-lite/i.test(id)) ||
       eligible.find((id) => /gemini-3.*flash/i.test(id)) ||
-      eligible.find((id) => /flash/i.test(id)) ||
+      eligible.find((id) => /flash-latest/i.test(id)) ||
+      eligible.find((id) => /flash/i.test(id) && !/gemini-2\.5/i.test(id)) ||
       eligible[0] ||
       ''
     );
