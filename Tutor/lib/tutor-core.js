@@ -130,7 +130,7 @@ async function discoverGeminiFlashModel(modelsBase, apiKey) {
 async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBody }) {
   const candidates = Array.from(
     new Set(
-      [envModel, cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.5-flash']
+      [envModel, cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash']
         .map((m) => String(m || '').trim().replace(/^models\//, ''))
         .filter(Boolean)
     )
@@ -140,11 +140,7 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
 
   const tryModel = async (modelId, bodyToUse = requestBody) => {
     const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(bodyToUse)
-    });
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 12000); let resp; try { resp = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyToUse), signal: controller.signal }); } catch (err) { return { ok: false, status: 504, detail: err?.name === 'AbortError' ? 'Timeout nach 12s' : String(err?.message || err) }; } finally { clearTimeout(timer); }
     if (resp.ok) {
       cachedWorkingGeminiModel = modelId;
       return { ok: true, modelId, data: await resp.json() };
@@ -162,7 +158,7 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
     if (attempt.ok) return attempt;
     lastStatus = attempt.status;
     lastDetail = attempt.detail;
-    if (attempt.status !== 404) return attempt;
+    if (attempt.status !== 404 && attempt.status !== 504) return attempt;
   }
 
   const discovered = await discoverGeminiFlashModel(modelsBase, apiKey);
@@ -223,7 +219,7 @@ export async function handleTutorRequest(payload, env = process.env) {
           contents,
           generationConfig: {
             temperature: mode === 'translate' ? 0.2 : 0.65,
-            maxOutputTokens: 650, thinkingConfig: { thinkingBudget: 0 }, responseMimeType: 'application/json'
+            maxOutputTokens: 700, responseMimeType: 'application/json'
           }
         }
       });
