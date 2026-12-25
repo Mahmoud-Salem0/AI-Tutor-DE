@@ -1,0 +1,35 @@
+{
+  "name": "DeutschMeister AI — Live Deutschtutor (A1–C2)",
+  "short_name": "DeutschMeister",
+  "description": "Interaktiver KI-Deutschtutor mit Echtzeit-Sprachgespräch, Grammatik-Korrektur, 10 Lernmodulen und SM-2 Wortschatz.",
+  "start_url": "/?view=tutor",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f8fb",
+  "theme_color": "#1e40af",
+  "lang": "de",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Live-Sprachtutor (Clara)",
+      "short_name": "Live Tutor",
+      "url": "/?view=tutor",
+      "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Wortschatz (SRS)",
+      "short_name": "Wortschatz",
+      "url": "/?view=srs",
+      "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
+  ]
+}
