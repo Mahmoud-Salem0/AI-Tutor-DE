@@ -328,6 +328,8 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       pathname === '/api/reports' ||
       pathname === '/api/feedback' ||
       pathname === '/api/tutor-routed' ||
+      pathname === '/api/telemetry' ||
+      pathname === '/api/autonomy/runtime-config' ||
       pathname.startsWith('/api/usage/') ||
       pathname.startsWith('/api/users/');
 
@@ -536,9 +538,8 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/telemetry' && method === 'POST') {
-        const body = await readJsonBody(req);
         const out = await recordLearningObservation({
-          ...body,
+          ...(body && typeof body === 'object' ? body : {}),
           userId: auth.user.id
         });
         sendJson(res, 200, out);
