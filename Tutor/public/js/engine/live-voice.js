@@ -19,14 +19,15 @@ export function computeEndpointDelayMs(text, isFinal = false) {
   if (HESITATION_TRAILING_RE.test(clean)) return 1850;
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length <= 2 && !/[.!?]$/.test(clean)) return 1250;
-  if (/[.!?]$/.test(clean) || (isFinal && words.length >= 3)) return 520;
-  return 720;
+  if (/[.!?]$/.test(clean) || (isFinal && words.length >= 3)) return 450;
+  return 680;
 }
 
 export class LiveVoiceSession {
   constructor(callbacks = {}) {
     this._userAborted = false;
     this.cb = callbacks;
+    this._neuralTtsDisabledUntil = 0;
     this.active = false;
     this.paused = false;
     this.waitingForUser = false;
@@ -191,7 +192,7 @@ export class LiveVoiceSession {
 
     this._initAudioVisualizer();
 
-    if (config.preferWebRtc !== false) {
+    if (config.preferWebRtc === true) {
       const webrtcConnected = await this._tryConnectOpenAiRealtimeWebRtc();
       if (webrtcConnected) {
         this.transport = 'openai-realtime-webrtc';
@@ -321,12 +322,12 @@ export class LiveVoiceSession {
     }
   }
 
-  _resumeRecognitionAfterSpeech() {
+  _resumeRecognitionAfterSpeech(delayMs = 80) {
     if (!this.active || this.paused || this.transport !== 'streaming-vad') return;
     setTimeout(() => {
       if (!this.active || this.paused || this.isSpeakingTts) return;
       try { this.recognition?.start(); } catch {}
-    }, 200);
+    }, delayMs);
   }
 
   interruptAiSpeech(notifyBargeIn = true) {
@@ -621,7 +622,8 @@ export class LiveVoiceSession {
 
   _fetchNeuralTtsBlob(text, isFirst) {
     if (!this._audioEl) return Promise.resolve(null);
-    const timeoutMs = isFirst ? 1500 : 5500;
+    if (Date.now() < this._neuralTtsDisabledUntil) return Promise.resolve(null);
+    const timeoutMs = isFirst ? 1100 : 5000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     return fetch('/api/tts', {
@@ -634,7 +636,7 @@ export class LiveVoiceSession {
         speechRate: this.speechRate
       })
     })
-      .then((resp) => (resp.ok ? resp.blob() : null))
+      .then((resp) => { if (resp.status === 404 || resp.status === 503) { this._neuralTtsDisabledUntil = Date.now() + 5 * 60_000; return null; } return resp.ok ? resp.blob() : null; })
       .then((blob) => (blob && blob.size >= 200 ? blob : null))
       .catch(() => null)
       .finally(() => clearTimeout(timer));
