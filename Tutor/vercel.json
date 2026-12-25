@@ -1,5 +1,4 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
   "cleanUrls": true,
   "headers": [
@@ -8,11 +7,11 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "frame-ancestors 'self' https://sites.google.com https://*.sites.google.com https://*.googleusercontent.com https://*.google.com;"
+          "value": "frame-ancestors *;"
         },
         {
           "key": "Permissions-Policy",
-          "value": "microphone=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\"), autoplay=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\")"
+          "value": "microphone=*, autoplay=*"
         },
         {
           "key": "Referrer-Policy",
