@@ -15,6 +15,7 @@ import {
   logoutSession,
   requestPasswordReset,
   resetPasswordWithToken,
+  issueAdminPasswordResetCode,
   sanitizeUser,
   setupInitialAdmin,
   updateUserByAdminOrSelf
@@ -187,7 +188,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
     }
 
     if (pathname === '/api/auth/request-reset' && method === 'POST') {
-      const out = await requestPasswordReset(body.email);
+      const out = await requestPasswordReset(body.email, env);
       sendJson(res, out.status, out);
       return true;
     }
@@ -458,7 +459,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         return true;
       }
 
-      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup)?$/);
+      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup|\/reset-code)?$/);
       if (userMatch) {
         const targetId = userMatch[1];
         if ((userMatch[2] === '/inspect' || !userMatch[2]) && method === 'GET') {
@@ -482,6 +483,11 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
             metadata: { backupId: b.backupId, filename: b.filename }
           });
           sendJson(res, 201, { ok: true, backup: b });
+          return true;
+        }
+        if (userMatch[2] === '/reset-code' && method === 'POST') {
+          const out = await issueAdminPasswordResetCode(auth.user, targetId);
+          sendJson(res, out.status, out);
           return true;
         }
         if (!userMatch[2] && method === 'PATCH') {

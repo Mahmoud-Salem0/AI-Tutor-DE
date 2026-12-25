@@ -389,14 +389,36 @@ export async function updateUserByAdminOrSelf({ targetUserId, patch, actorUser }
   return { status: 200, user: sanitizeUser(u) };
 }
 
-export async function requestPasswordReset(email) {
+async function deliverResetEmailViaResend({ to, code, env }) {
+  const apiKey = env?.RESEND_API_KEY;
+  if (!apiKey) return { sent: false };
+  const from = env.MAIL_FROM || 'DeutschMeister AI <onboarding@resend.dev>';
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject: 'DeutschMeister AI — Passwort-Wiederherstellungscode',
+      text: `Dein einmaliger Wiederherstellungscode (30 Minuten gültig): ${code}\n\nFalls du dies nicht angefordert hast, ignoriere diese Nachricht.`
+    })
+  });
+  return { sent: res.ok, status: res.status };
+}
+
+export async function requestPasswordReset(email, env = process.env) {
   await ensureStorageInitialized();
   const cleanEmail = String(email || '').trim().toLowerCase();
   const users = await getAllUsers();
   const user = users.find((u) => u.email === cleanEmail && u.active);
+  const isProd = Boolean(env?.VERCEL || env?.NODE_ENV === 'production');
+
   if (!user) {
     // Do not leak whether email exists in public response
-    return { status: 200, message: 'Falls ein aktives Konto existiert, wurde ein Wiederherstellungscode erzeugt.' };
+    return { status: 200, message: 'Falls ein aktives Konto existiert, wurde eine Passwort-Wiederherstellung eingeleitet.' };
   }
 
   const rawCode = crypto.randomBytes(16).toString('hex');
@@ -414,11 +436,65 @@ export async function requestPasswordReset(email) {
   await saveResetTokens(fresh);
   await logSystemEvent({ actorUserId: user.id, action: 'password_reset_requested' });
 
+  let emailDelivered = false;
+  if (env?.RESEND_API_KEY) {
+    try {
+      const delivery = await deliverResetEmailViaResend({ to: user.email, code: rawCode, env });
+      emailDelivered = delivery.sent;
+    } catch {
+      emailDelivered = false;
+    }
+  }
+
+  // Never expose raw recovery codes in public production responses
+  if (isProd) {
+    return {
+      status: 200,
+      message: emailDelivered
+        ? 'Falls ein aktives Konto existiert, wurde ein Wiederherstellungscode per E-Mail gesendet (30 Minuten gültig).'
+        : 'Wiederherstellungsanfrage gespeichert. Bitte fordere deinen einmaligen Reset-Code beim Administrator an.'
+    };
+  }
+
   return {
     status: 200,
     message: 'Wiederherstellungscode wurde erstellt (30 Minuten gültig).',
-    // Returned for self-hosted/local admin delivery when no SMTP relay is configured
-    recoveryTokenForLocalDelivery: process.env.SMTP_HOST ? undefined : rawCode
+    recoveryTokenForLocalDelivery: env?.SMTP_HOST || env?.RESEND_API_KEY ? undefined : rawCode
+  };
+}
+
+export async function issueAdminPasswordResetCode(actorUser, targetUserId) {
+  await ensureStorageInitialized();
+  if (!actorUser || actorUser.role !== 'admin') {
+    return { status: 403, error: 'Nur Administratoren dürfen Reset-Codes ausstellen.' };
+  }
+  const users = await getAllUsers();
+  const user = users.find((u) => u.id === targetUserId);
+  if (!user) return { status: 404, error: 'Benutzer nicht gefunden.' };
+
+  const rawCode = crypto.randomBytes(16).toString('hex');
+  const tokens = await getResetTokens();
+  const now = Date.now();
+  const expiresAt = new Date(now + RESET_TOKEN_TTL_MS).toISOString();
+  const fresh = tokens.filter((t) => !t.usedAt && new Date(t.expiresAt).getTime() > now);
+  fresh.push({
+    id: `rst_${crypto.randomBytes(4).toString('hex')}`,
+    userId: user.id,
+    tokenHash: sha256(rawCode),
+    expiresAt,
+    usedAt: null,
+    issuedByAdminId: actorUser.id,
+    createdAt: new Date(now).toISOString()
+  });
+  await saveResetTokens(fresh);
+  await logSystemEvent({ actorUserId: actorUser.id, action: 'admin_password_reset_issued', targetId: user.id });
+
+  return {
+    status: 200,
+    ok: true,
+    email: user.email,
+    code: rawCode,
+    expiresAt
   };
 }
 

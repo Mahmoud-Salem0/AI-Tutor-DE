@@ -784,6 +784,7 @@ export async function renderAdminDashboard(container) {
                     <button type="button" class="btn btn-sm btn-outline au-toggle" data-uid="${escV2(u.id)}" data-active="${u.active ? '1' : '0'}">${u.active ? 'Deaktivieren' : 'Aktivieren'}</button>
                     <button type="button" class="btn btn-sm btn-outline au-inspect" data-uid="${escV2(u.id)}">Profil</button>
                     <button type="button" class="btn btn-sm btn-outline au-backup" data-uid="${escV2(u.id)}">Backup</button>
+                    <button type="button" class="btn btn-sm btn-outline au-reset-code" data-uid="${escV2(u.id)}">🔑 Reset-Code</button>
                   </td>
                 </tr>`
                 )
@@ -919,7 +920,7 @@ export async function renderAdminDashboard(container) {
         const d = res.json;
         box.innerHTML = `
           <div class="correction-card" style="border-left-color:var(--primary);">
-            <strong>Benutzer-Profil: ${escV2(d.user?.name)} (${escV2(d.user?.email)})</strong>
+            <strong>Benutzer-Profil: ${escV2(d.user?.displayName || d.user?.name || d.user?.email)} (${escV2(d.user?.email)})</strong>
             <div class="muted">CEFR: ${escV2(d.user?.cefrLevel)} · Sitzungsberichte: ${(d.reports || []).length} · Interessen: ${escV2((d.memory?.interestsAndTopics || []).join(', ') || '—')} · Grammatik-Schwächen: ${escV2((d.memory?.grammarWeaknesses || []).map((w) => w.category).join(', ') || '—')}</div>
           </div>`;
       }
@@ -929,7 +930,25 @@ export async function renderAdminDashboard(container) {
   container.querySelectorAll('.au-backup').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const res = await apiJson(`/api/admin/users/${encodeURIComponent(btn.dataset.uid)}/backup`, { method: 'POST' });
-      v2Callbacks.showToast?.(res.ok ? `✅ Backup erstellt (${res.json.backup?.fileName || 'gespeichert'}).` : 'Backup fehlgeschlagen.');
+      v2Callbacks.showToast?.(res.ok ? `✅ Backup erstellt (${res.json.backup?.fileName || res.json.backup?.filename || 'gespeichert'}).` : 'Backup fehlgeschlagen.');
+    });
+  });
+
+  container.querySelectorAll('.au-reset-code').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(btn.dataset.uid)}/reset-code`, { method: 'POST' });
+      const box = container.querySelector('#admin-user-inspector');
+      if (res.ok && res.json.code && box) {
+        box.innerHTML = `
+          <div class="correction-card" style="border-left-color:var(--warning);">
+            <strong>🔑 Einmaliger Passwort-Reset-Code für ${escV2(res.json.email)}</strong>
+            <div style="margin:6px 0;"><code style="font-size:0.95rem; user-select:all;">${escV2(res.json.code)}</code></div>
+            <div class="muted">30 Minuten gültig (bis ${escV2(new Date(res.json.expiresAt).toLocaleTimeString('de-DE'))}). Nur privat an den Benutzer weitergeben.</div>
+          </div>`;
+        v2Callbacks.showToast?.('🔑 Einmaliger Reset-Code erstellt.');
+      } else {
+        v2Callbacks.showToast?.(res.json?.error || 'Reset-Code konnte nicht erstellt werden.');
+      }
     });
   });
 
