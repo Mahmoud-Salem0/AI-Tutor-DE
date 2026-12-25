@@ -412,7 +412,7 @@ function updateChatDomOnly() {
   box.scrollTop = box.scrollHeight;
 
   box.querySelectorAll('.btn-speak-msg').forEach((btn) => {
-    btn.addEventListener('click', () => speakGerman(btn.dataset.text, appState.speechRate, selectedVoiceName));
+    btn.addEventListener('click', () => ensureLiveSession().speakReply(btn.dataset.text));
   });
   box.querySelectorAll('.btn-reveal-msg').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -526,7 +526,7 @@ function ensureLiveSession() {
     onAssistantComplete: (payload) => {
       streamingAssistantText = '';
       const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
-      const mergedCorrections = [...(payload.corrections || []), ...(lastUser?.localCorrections || [])];
+      const mergedCorrections = payload.corrections?.length > 0 ? payload.corrections : (lastUser?.localCorrections || []);
       // Deduplicate by original+corrected
       const seen = new Set();
       const uniqueCorrs = mergedCorrections.filter((c) => {
