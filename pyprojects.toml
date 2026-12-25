@@ -1,2 +1,2 @@
 [tool.vercel]
-entrypoint = "Tutor/api"
+entrypoint = "api/index.py"
