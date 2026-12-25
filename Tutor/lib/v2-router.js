@@ -424,6 +424,8 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           getPolicies()
         ]);
         sendJson(res, 200, {
+          userCount: enrichedUsers.length,
+          activeUserCount: enrichedUsers.filter((u) => u.active).length,
           users: enrichedUsers,
           providers,
           errors,

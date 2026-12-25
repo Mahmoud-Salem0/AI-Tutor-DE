@@ -737,10 +737,10 @@ export async function renderAdminDashboard(container) {
 
   container.innerHTML = `
     <div class="grid-4" style="margin-bottom:16px;">
-      <div class="card"><div class="muted">Benutzerkonten</div><div class="kpi-value">${ov.userCount ?? users.length}</div><div class="muted">${ov.activeUserCount ?? 0} aktiv</div></div>
+      <div class="card"><div class="muted">Benutzerkonten</div><div class="kpi-value">${ov.userCount ?? users.length}</div><div class="muted">${ov.activeUserCount ?? users.filter((u) => u.active).length} aktiv</div></div>
       <div class="card"><div class="muted">KI-Anbieter</div><div class="kpi-value">${providers.filter((p) => p.configured).length} / ${providers.length}</div><div class="muted">konfiguriert</div></div>
-      <div class="card"><div class="muted">Verbesserungen</div><div class="kpi-value">${improvements.filter((i) => i.status === 'pending_review').length}</div><div class="muted">offene Vorschläge</div></div>
-      <div class="card"><div class="muted">Registrierung</div><div class="kpi-value" style="font-size:1.1rem;">${policies.registrationMode === 'open' ? 'Offen' : 'Nur Admin'}</div><div class="muted">Aufbewahrung: ${policies.retentionDays || 365} Tage</div></div>
+      <div class="card"><div class="muted">Verbesserungen</div><div class="kpi-value">${improvements.filter((i) => (i.validationStatus || i.status) === 'pending_review').length}</div><div class="muted">offene Vorschläge</div></div>
+      <div class="card"><div class="muted">Registrierung</div><div class="kpi-value" style="font-size:1.1rem;">${policies.registrationMode === 'open' ? 'Offen' : 'Nur Admin'}</div><div class="muted">Aufbewahrung: ${policies.conversationRetentionDays || policies.retentionDays || 365} Tage</div></div>
     </div>
 
     <div class="card">
@@ -771,7 +771,7 @@ export async function renderAdminDashboard(container) {
                 .map(
                   (u) => `
                 <tr>
-                  <td><strong>${escV2(u.name)}</strong></td>
+                  <td><strong>${escV2(u.displayName || u.preferredName || u.name || u.email)}</strong></td>
                   <td>${escV2(u.email)}</td>
                   <td><span class="badge">${escV2(u.role)}</span></td>
                   <td>
@@ -807,7 +807,7 @@ export async function renderAdminDashboard(container) {
                   <td>${escV2(p.region)}</td>
                   <td><code>${escV2(p.model)}</code></td>
                   <td><span class="badge ${p.configured && p.enabled ? 'badge-accent' : ''}">${p.configured ? (p.enabled ? 'Aktiv' : 'Deaktiviert') : 'Key fehlt'}</span></td>
-                  <td>${p.germanQuality}/100</td>
+                  <td>${p.germanQualityScore ?? p.germanQuality ?? '—'}/100</td>
                   <td>${p.telemetry?.avgLatencyMs ? `${p.telemetry.avgLatencyMs}ms` : '—'}</td>
                   <td>${p.telemetry?.errorRate != null ? `${Math.round(p.telemetry.errorRate * 100)}%` : '0%'}</td>
                   <td>${p.priority}</td>
