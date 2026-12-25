@@ -125,7 +125,7 @@ export default async function handler(req, res) {
         result = attempt;
         break;
       }
-      if (attempt.status !== 404) break;
+      if (![404, 429, 500, 503, 504].includes(attempt.status)) break;
     }
     if (!result) {
       const discovered = await discoverTtsModel(modelsBase, apiKey);
