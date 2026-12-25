@@ -816,7 +816,7 @@ export async function renderAdminDashboard(container) {
                       <input type="number" class="admin-limit-input au-limit-inp" data-uid="${escV2(u.id)}" min="0" max="100000" value="${us.dailyAiCallsLimit}" title="Tageslimit (0 = unbegrenzt)" aria-label="Tageslimit" />
                       <button type="button" class="btn btn-sm btn-primary au-save-limit" data-uid="${escV2(u.id)}" title="Limit speichern">💾</button>
                       <button type="button" class="btn btn-sm ${us.aiEnabled !== false ? 'btn-outline' : 'btn-danger'} au-toggle-ai" data-uid="${escV2(u.id)}" data-ai="${us.aiEnabled !== false ? '1' : '0'}">${us.aiEnabled !== false ? '⚡ KI An' : '⏸ KI Aus'}</button>
-                      <button type="button" class="btn btn-sm btn-outline au-reset-today" data-uid="${escV2(u.id)}" title="Heutige Nutzung auf 0 setzen">🔄 0</button>
+                      <button type="button" class="btn btn-sm btn-outline au-reset-today" data-uid="${escV2(u.id)}" title="Heutige Nutzung auf 0 setzen">Reset 0</button>
                     </div>
                   </td>
                   <td style="display:flex; gap:6px; flex-wrap:wrap;">

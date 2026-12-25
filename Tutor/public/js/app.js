@@ -160,7 +160,7 @@ async function generateAiFreshExam() {
       examState.skillFocus === 'ALL'
         ? 'gemischte Aufgabentypen (choice, cloze, reorder, error_fix, reading, listening)'
         : examState.skillFocus;
-    const qCount = Math.min(examState.count || 6, 6);
+    const qCount = Math.min(examState.count || 4, 4);
     const res = await fetch('/api/tutor', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -169,7 +169,7 @@ async function generateAiFreshExam() {
       body: JSON.stringify({
         mode: 'exam-generate',
         level: lv,
-        message: `Erstelle genau ${qCount} abwechslungsreiche, authentische Deutsch-Prüfungsaufgaben auf Niveau ${lv} (Fokus: ${focus}) mit englischer und arabischer Übersetzung/Erklärung als reines JSON-Objekt { "questions": [...] }.`
+        message: `Erstelle genau ${qCount} kompakte, authentische Deutsch-Prüfungsaufgaben auf Niveau ${lv} (Fokus: ${focus}) mit kurzen englischen und arabischen Übersetzungen/Erklärungen als reines JSON-Objekt { "questions": [...] }.`
       })
     });
     const payload = await res.json().catch(() => ({}));
@@ -184,7 +184,13 @@ async function generateAiFreshExam() {
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
       parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(rawText);
     }
-    const list = Array.isArray(parsed?.questions) ? parsed.questions : [];
+    const list = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.questions)
+        ? parsed.questions
+        : Array.isArray(parsed?.items)
+          ? parsed.items
+          : [];
     if (!list.length) throw new Error('Keine gültigen Aufgaben erhalten.');
     examState.questions = list.map((item, idx) =>
       prepareQuestionInstance({
@@ -218,9 +224,9 @@ async function generateAiFreshExam() {
     showToast(`${examState.questions.length} brandneue KI-Aufgaben erstellt!`);
   } catch (err) {
     const msg = err?.name === 'AbortError' ? 'Zeitüberschreitung (22s)' : err.message;
-    examState.aiError = `KI-Test konnte nicht erstellt werden (${msg}). Kuratierter Pool wird als Fallback geladen.`;
     examState.mode = 'practice';
     startFreshExam();
+    examState.aiError = `KI-Test konnte nicht erstellt werden (${msg}). Kuratierter Pool wird als Fallback geladen.`;
   } finally {
     clearTimeout(timer);
     examState.aiLoading = false;
@@ -230,8 +236,6 @@ async function generateAiFreshExam() {
 
 async function fetchMyUsageQuota() {
   try {
-    const v2 = getV2State();
-    if (!v2?.user) return;
     const res = await fetch('/api/usage/me', { credentials: 'include' });
     if (!res.ok) return;
     const data = await res.json();
@@ -1739,7 +1743,7 @@ function renderAssessment(container) {
         ✨ KI-Frischtest (Unbegrenzt)
       </button>
       <button type="button" class="btn btn-sm ${examState.showTrilingual ? 'btn-primary' : 'btn-outline'}" id="btn-toggle-trilingual" style="margin-left:auto;">
-        🌐 EN / العربية Hilfe: ${examState.showTrilingual ? 'An' : 'Aus'}
+        🌐 EN / AR Hilfe: ${examState.showTrilingual ? 'An' : 'Aus'}
       </button>
     </div>
   `;
