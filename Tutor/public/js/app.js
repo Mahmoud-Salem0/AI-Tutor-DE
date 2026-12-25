@@ -1065,6 +1065,9 @@ function renderTutor(container) {
   if (chatMessages.length === 0) initScenarioChat(selectedScenarioId);
   const sc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
   const voices = getGermanVoices();
+  if (!selectedVoiceName && voices.length > 0) {
+    selectedVoiceName = voices[0].name;
+  }
 
   container.innerHTML = `
     ${
