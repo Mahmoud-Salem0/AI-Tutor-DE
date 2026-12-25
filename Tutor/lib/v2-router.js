@@ -238,6 +238,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       pathname === '/api/reports' ||
       pathname === '/api/feedback' ||
       pathname === '/api/tutor-routed' ||
+      pathname.startsWith('/api/usage/') ||
       pathname.startsWith('/api/users/');
 
     if (isProtectedUserRoute) {
