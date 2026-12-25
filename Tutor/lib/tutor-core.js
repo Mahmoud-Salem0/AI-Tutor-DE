@@ -9,7 +9,28 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 40;
 const ipHits = new Map();
 let cachedWorkingGeminiModel = '';
-export function getGeminiCandidateModels(envModel = '') { return Array.from(new Set([envModel, cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))); }
+export function getGeminiCandidateModels(envModel = '') {
+  return Array.from(
+    new Set(
+      [envModel, cachedWorkingGeminiModel, 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.5-flash']
+        .map((m) => String(m || '').trim().replace(/^models\//, ''))
+        .filter(Boolean)
+    )
+  );
+}
+
+function buildGeminiRequestBody(modelId, baseBody, includeThinkingControl = true) {
+  if (!includeThinkingControl) return baseBody;
+  const id = String(modelId || '').toLowerCase();
+  const baseGen = baseBody?.generationConfig || {};
+  if (id.startsWith('gemini-3')) {
+    return { ...baseBody, generationConfig: { ...baseGen, thinkingConfig: { thinkingLevel: 'MINIMAL' } } };
+  }
+  if (id.startsWith('gemini-2.5') || id.includes('flash-latest')) {
+    return { ...baseBody, generationConfig: { ...baseGen, thinkingConfig: { thinkingBudget: 0 } } };
+  }
+  return baseBody;
+}
 export function checkRateLimit(ip = 'local') {
   const now = Date.now();
   const entry = ipHits.get(ip) || { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
@@ -186,18 +207,13 @@ async function discoverGeminiFlashModel(modelsBase, apiKey) {
 }
 
 async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBody }) {
-  const candidates = Array.from(
-    new Set(
-      [envModel, cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash']
-        .map((m) => String(m || '').trim().replace(/^models\//, ''))
-        .filter(Boolean)
-    )
-  );
+  const candidates = getGeminiCandidateModels(envModel);
   let lastStatus = 502;
   let lastDetail = '';
 
-  const tryModel = async (modelId, bodyToUse = requestBody) => {
+  const tryModel = async (modelId, includeThinkingControl = true) => {
     const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const bodyToUse = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     let resp;
@@ -212,15 +228,14 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
       cachedWorkingGeminiModel = modelId;
       return { ok: true, modelId, data: await resp.json() };
     }
-    if (resp.status === 400 && bodyToUse?.generationConfig?.thinkingConfig) {
-      const { thinkingConfig, ...rest } = bodyToUse.generationConfig;
-      return tryModel(modelId, { ...bodyToUse, generationConfig: rest });
-    }
     let detail = '';
     try {
       const errJson = await resp.json();
       detail = errJson?.error?.message || '';
     } catch {}
+    if (resp.status === 400 && includeThinkingControl && /thinking/i.test(detail)) {
+      return tryModel(modelId, false);
+    }
     return { ok: false, status: resp.status, detail };
   };
 
@@ -420,30 +435,37 @@ export async function streamTutorSse(payload, res, env = process.env) {
       contents,
       generationConfig: {
         temperature: 0.7,
-        maxOutputTokens: 1024
+        maxOutputTokens: 420
       }
     };
 
-    const candidates = Array.from(
-      new Set(
-        [env.GEMINI_MODEL || '', cachedWorkingGeminiModel, 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash']
-          .map((m) => String(m || '').trim().replace(/^models\//, ''))
-          .filter(Boolean)
-      )
-    );
+    const candidates = getGeminiCandidateModels(env.GEMINI_MODEL || '');
 
-    const openStream = async (modelId) => {
+    const openStream = async (modelId, includeThinkingControl = true) => {
       const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
-      const connectCtrl = new AbortController(); const connectTimer = setTimeout(() => connectCtrl.abort(), 7500); try { const resp = await fetch(endpoint, {
-        signal: connectCtrl.signal, method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody)
-      });
-      clearTimeout(connectTimer); if (resp.ok && resp.body) {
-        cachedWorkingGeminiModel = modelId;
-        return { ok: true, modelId, resp };
+      const bodyToUse = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
+      const connectCtrl = new AbortController();
+      const connectTimer = setTimeout(() => connectCtrl.abort(), 7500);
+      try {
+        const resp = await fetch(endpoint, {
+          signal: connectCtrl.signal,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyToUse)
+        });
+        clearTimeout(connectTimer);
+        if (resp.ok && resp.body) {
+          cachedWorkingGeminiModel = modelId;
+          return { ok: true, modelId, resp };
+        }
+        if (resp.status === 400 && includeThinkingControl) {
+          return openStream(modelId, false);
+        }
+        return { ok: false, status: resp.status };
+      } catch (err) {
+        clearTimeout(connectTimer);
+        return { ok: false, status: err && err.name === 'AbortError' ? 504 : 500 };
       }
-      return { ok: false, status: resp.status }; } catch (err) { clearTimeout(connectTimer); return { ok: false, status: err && err.name === 'AbortError' ? 504 : 500 }; }
     };
 
     let streamResult = null;
@@ -582,4 +604,37 @@ export async function streamTutorSse(payload, res, env = process.env) {
   } catch {
     await fallbackToHandleTutor();
   }
+}
+export function createTutorSseStream(payload, env = process.env) {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      let closed = false;
+      const safeClose = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {}
+      };
+      const resShim = {
+        statusCode: 200,
+        setHeader() {},
+        write(chunk) {
+          if (closed || chunk === undefined || chunk === null) return;
+          try {
+            const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk;
+            controller.enqueue(bytes);
+          } catch {}
+        },
+        end(chunk) {
+          if (chunk !== undefined && chunk !== null) {
+            this.write(chunk);
+          }
+          safeClose();
+        }
+      };
+      Promise.resolve(streamTutorSse(payload, resShim, env)).catch(() => safeClose());
+    }
+  });
 }
