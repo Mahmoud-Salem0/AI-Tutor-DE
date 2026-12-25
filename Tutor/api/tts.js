@@ -54,6 +54,38 @@ export default async function handler(req, res) {
     return res.end(JSON.stringify({ error: 'Zu viele Anfragen.' }));
   }
 
+  // Enforce per-user tab access & AI quota when authenticated
+  try {
+    const { authenticateRequest, userHasTabAccess } = await import('../lib/auth.js');
+    const { checkUserAiQuota, logSystemEvent } = await import('../lib/storage.js');
+    const auth = await authenticateRequest(req, process.env);
+    if (auth?.user?.id) {
+      const learningTabs = ['tutor', 'modules', 'srs', 'translator', 'assessment'];
+      if (!learningTabs.some((t) => userHasTabAccess(auth.user, t))) {
+        await logSystemEvent({
+          actorUserId: auth.user.id,
+          action: 'tab_access_denied',
+          targetId: '/api/tts',
+          metadata: { allowedTabs: auth.user.allowedTabs || [] }
+        });
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.end(JSON.stringify({
+          code: 'TAB_ACCESS_DENIED',
+          error: 'Zugriff verweigert: Sprachausgabe wurde vom Administrator für dein Konto deaktiviert.'
+        }));
+      }
+      const quota = await checkUserAiQuota(auth.user.id);
+      if (!quota.allowed) {
+        res.statusCode = quota.status || 429;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.end(JSON.stringify({ mode: 'quota_exceeded', error: quota.error, usage: quota.usage }));
+      }
+    }
+  } catch {
+    // Non-blocking fallback for unauthenticated requests
+  }
+
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const text = String(req.body?.text || '').trim().slice(0, 1200);
   const voiceName = String(req.body?.voiceName || 'Aoede').trim();
