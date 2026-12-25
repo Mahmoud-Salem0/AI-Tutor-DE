@@ -33,6 +33,7 @@ const DEFAULT_STATE = {
   fontScale: 'normal', // 'normal' | 'large' | 'xlarge'
   reducedMotion: false,
   speechRate: 0.95,
+  responseTiming: 'normal', // 'relaxed' | 'normal' | 'fast'
   correctionMode: 'immediate', // 'immediate' | 'end'
   xp: 0,
   streakDays: 0,
