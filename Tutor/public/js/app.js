@@ -52,7 +52,7 @@ let selectedScenarioId = 'freies_gespraech';
 let chatMessages = [];
 let pendingEndCorrections = [];
 let streamingAssistantText = '';
-let listeningModeHidden = false;
+let listeningModeHidden = false; let autoSpeakEnabled = true;
 let selectedVoiceName = '';
 let srsIndex = 0;
 let srsFlipped = false;
@@ -130,13 +130,13 @@ async function detectBackendStatus() {
   }
 }
 
-function initEmbedMode() {
+function getDirectTutorUrl() { try { const u = new URL(window.location.href); u.searchParams.delete('embed'); u.searchParams.set('view', 'tutor'); return u.toString(); } catch { return window.location.href.replace(/[?&]embed=1/g, ''); } } function initEmbedMode() {
   if (isEmbeddedIframe()) {
     document.body.classList.add('embed-mode');
     const popWrap = document.getElementById('embed-popout-wrap');
     const popBtn = document.getElementById('btn-popout-voice');
     if (popWrap && popBtn) {
-      const cleanUrl = window.location.href.replace(/[?&]embed=1/g, '');
+      const cleanUrl = getDirectTutorUrl();
       popBtn.href = cleanUrl;
       popWrap.classList.remove('hidden');
     }
@@ -399,7 +399,7 @@ function updateChatDomOnly() {
               </div>`
             : ''
         }
-        ${m.corrections?.length ? m.corrections.map(renderCorrectionCardHtml).join('') : ''}
+        ${m.role === 'assistant' && m.introducedVocab?.length ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">${m.introducedVocab.map((v) => `<span class="badge">💡 ${esc(v.de || '')}${v.meaning ? ` — ${esc(v.meaning)}` : ''}</span>`).join('')}</div>` : ''} ${m.corrections?.length ? m.corrections.map(renderCorrectionCardHtml).join('') : ''}
       </div>`
     )
     .join('');
@@ -547,7 +547,7 @@ function ensureLiveSession() {
       chatMessages.push({
         role: 'assistant',
         textDe: payload.replyDe,
-        support: payload.replySupport || '',
+        support: payload.replySupport || '', introducedVocab: Array.isArray(payload.introducedVocab) ? payload.introducedVocab : [],
         corrections: attachCorrs
       });
       recordSkillProgress('Sprechen', uniqueCorrs.length === 0 ? 3 : 1, 12);
@@ -680,7 +680,7 @@ function renderTutor(container) {
       <!-- Right Live Voice Studio + Conversation Stream -->
       <section class="card" style="display:flex; flex-direction:column;">
         <!-- Live Voice Studio -->
-        <div class="voice-studio">
+        <div class="voice-studio">${isEmbeddedIframe() ? `<div class="info-banner" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(99,102,241,0.08);"><span style="font-size:0.88rem;">Google Sites blockiert das Mikrofon im eingebetteten Frame. Für Live-Sprachgespräche direkt öffnen:</span><a href="${esc(getDirectTutorUrl())}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🎙️ Mit Mikrofon öffnen ↗</a></div>` : ''}
           <div class="voice-studio-top">
             <div style="display:flex; align-items:center; gap:14px;">
               <button type="button" id="btn-live-orb" class="voice-orb-btn" title="Live-Gespräch mit einem Klick starten">🎙️</button>
@@ -693,7 +693,7 @@ function renderTutor(container) {
               </div>
             </div>
 
-            <div class="voice-controls-row">
+            <div class="voice-controls-row"><button type="button" id="btn-live-autospeak" class="btn btn-sm btn-outline">${autoSpeakEnabled ? '🔊 KI spricht: An' : '🔇 KI spricht: Aus'}</button>
               <button type="button" id="btn-live-pause" class="btn btn-sm btn-outline" disabled>⏸ Pause</button>
               <button type="button" id="btn-live-interrupt" class="btn btn-sm btn-outline" disabled>✋ Unterbrechen</button>
               <button type="button" id="btn-live-end" class="btn btn-sm btn-danger" disabled>⏹ Beenden</button>
@@ -736,7 +736,7 @@ function renderTutor(container) {
       helpLang: appState.helpLang,
       correctionMode: appState.correctionMode,
       speechRate: appState.speechRate,
-      voiceName: selectedVoiceName,
+      voiceName: selectedVoiceName, autoSpeak: autoSpeakEnabled,
       learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5)
     });
   };
@@ -746,7 +746,7 @@ function renderTutor(container) {
   container.querySelector('#btn-live-orb')?.addEventListener('click', () => {
     syncSessionConfig();
     if (!session.active) {
-      session.start();
+      session.primeAudio(); session.start(); if (chatMessages.length === 1 && chatMessages[0]?.role === 'assistant' && chatMessages[0]?.textDe) session.speakGreeting(chatMessages[0].textDe);
     } else if (session.paused) {
       session.resume();
     } else if (session.state === 'speaking') {
@@ -756,7 +756,7 @@ function renderTutor(container) {
     }
   });
 
-  container.querySelector('#btn-live-pause')?.addEventListener('click', () => {
+  container.querySelector('#btn-live-autospeak')?.addEventListener('click', (e) => { autoSpeakEnabled = !autoSpeakEnabled; session.updateConfig({ autoSpeak: autoSpeakEnabled }); e.currentTarget.textContent = autoSpeakEnabled ? '🔊 KI spricht: An' : '🔇 KI spricht: Aus'; if (!autoSpeakEnabled) session.interruptAiSpeech(); }); container.querySelector('#btn-live-pause')?.addEventListener('click', () => {
     if (session.paused) session.resume();
     else session.pause();
   });
@@ -1577,7 +1577,7 @@ function bootstrap() {
     };
   }
 
-  setActiveNav('dashboard');
+  const requestedView = new URLSearchParams(window.location.search).get('view'); const validViews = ['dashboard', 'tutor', 'translator', 'modules', 'srs', 'assessment']; setActiveNav(validViews.includes(requestedView) ? requestedView : 'dashboard');
   detectBackendStatus().catch(() => {});
 }
 
