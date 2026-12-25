@@ -847,6 +847,7 @@ textarea {
 
 .module-tile {
   font-family: var(--font-sans);
+  color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
