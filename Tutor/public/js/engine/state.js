@@ -5,7 +5,25 @@
 
 import { SRS_DECK } from '../data/vocab-and-dictionary.js';
 
-const STORAGE_KEY = 'deutschmeister_ai_state_v2';
+const BASE_STORAGE_KEY = 'deutschmeister_ai_state_v2';
+let currentUserId = 'guest';
+
+function getStorageKey() {
+  return `${BASE_STORAGE_KEY}_${currentUserId || 'guest'}`;
+}
+
+export function getCurrentUserId() {
+  return currentUserId;
+}
+
+export function setCurrentUserId(userId) {
+  const next = String(userId || 'guest').trim() || 'guest';
+  if (next !== currentUserId) {
+    currentUserId = next;
+    memoryState = null;
+  }
+  return loadState();
+}
 
 const DEFAULT_STATE = {
   level: 'B1',
@@ -57,7 +75,7 @@ export function loadState() {
   let parsed = null;
   if (storage) {
     try {
-      const raw = storage.getItem(STORAGE_KEY);
+      const raw = storage.getItem(getStorageKey());
       if (raw) parsed = JSON.parse(raw);
     } catch {
       parsed = null;
@@ -95,7 +113,7 @@ export function saveState() {
   const storage = getSafeStorage();
   if (storage) {
     try {
-      storage.setItem(STORAGE_KEY, JSON.stringify(memoryState));
+      storage.setItem(getStorageKey(), JSON.stringify(memoryState));
     } catch {
       // Ignore quota errors
     }

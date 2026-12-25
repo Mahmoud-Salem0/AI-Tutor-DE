@@ -17,6 +17,7 @@ import {
   loadState,
   saveState,
   resetState,
+  setCurrentUserId,
   recordSkillProgress,
   logConversationSession,
   logWeakness,
@@ -36,8 +37,22 @@ import {
 } from './engine/speech.js';
 import { LiveVoiceSession } from './engine/live-voice.js';
 import { analyzeGermanText, translateWithAssistant } from './engine/linguistics.js';
+import {
+  initV2Client,
+  getV2State,
+  getContinuityPromptBlock,
+  getContinuityOpener,
+  completeSessionAndShowReport,
+  renderFeedbackStarsHtml,
+  bindFeedbackStars,
+  renderAnalyticsV2Html,
+  bindAnalyticsV2Handlers,
+  renderMemorySettingsHtml,
+  bindMemorySettingsHandlers,
+  renderAdminDashboard
+} from './engine/v2-client.js';
 
-const appState = loadState();
+let appState = loadState();
 let backendCaps = {
   liveAiConfigured: false,
   activeProvider: 'unconfigured',
@@ -52,7 +67,8 @@ let selectedScenarioId = 'freies_gespraech';
 let chatMessages = [];
 let pendingEndCorrections = [];
 let streamingAssistantText = '';
-let listeningModeHidden = false; let autoSpeakEnabled = true;
+let listeningModeHidden = false;
+let autoSpeakEnabled = true;
 let selectedVoiceName = '';
 let srsIndex = 0;
 let srsFlipped = false;
@@ -107,7 +123,6 @@ function applyAccessibilityPrefs() {
   }
 }
 
-
 function esc(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -151,16 +166,22 @@ function helpBlock(enText, arText) {
 async function detectBackendStatus() {
   const badge = document.getElementById('ai-mode-badge');
   const text = document.getElementById('ai-mode-text');
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
   try {
-    const resp = await fetch('/api/tutor', { method: 'GET' });
+    const resp = await fetch('/api/tutor', { method: 'GET', signal: ctrl?.signal });
     if (resp.ok) {
       const json = await resp.json();
       backendCaps = { ...backendCaps, ...json };
     }
   } catch {
     // Static / unreachable backend
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (backendCaps.liveAiConfigured || backendCaps.liveKitWebRtcConfigured) { document.getElementById('unconfigured-ai-banner')?.remove(); }
+  if (backendCaps.liveAiConfigured || backendCaps.liveKitWebRtcConfigured) {
+    document.getElementById('unconfigured-ai-banner')?.remove();
+  }
   if (!badge || !text) return;
   if (backendCaps.openaiRealtimeWebRtcConfigured) {
     badge.className = 'status-pill live';
@@ -177,14 +198,24 @@ async function detectBackendStatus() {
   }
 }
 
-function getDirectTutorUrl() { try { const u = new URL(window.location.href); u.searchParams.delete('embed'); u.searchParams.set('view', 'tutor'); return u.toString(); } catch { return window.location.href.replace(/[?&]embed=1/g, ''); } } function initEmbedMode() {
+function getDirectTutorUrl() {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('embed');
+    url.searchParams.set('view', 'tutor');
+    return url.toString();
+  } catch {
+    return '?view=tutor';
+  }
+}
+
+function initEmbedMode() {
   if (isEmbeddedIframe()) {
     document.body.classList.add('embed-mode');
     const popWrap = document.getElementById('embed-popout-wrap');
     const popBtn = document.getElementById('btn-popout-voice');
     if (popWrap && popBtn) {
-      const cleanUrl = getDirectTutorUrl();
-      popBtn.href = cleanUrl;
+      popBtn.href = getDirectTutorUrl();
       popWrap.classList.remove('hidden');
     }
   }
@@ -215,7 +246,8 @@ function setActiveNav(view) {
     modules: '10 Interaktive Lernmodule',
     srs: 'Wortschatz-Trainer (SRS)',
     assessment: 'Prüfung & Statistik',
-    settings: 'Profil & Einstellungen'
+    settings: 'Profil & Einstellungen',
+    admin: 'Administrator-Dashboard'
   };
   const titleEl = document.getElementById('page-title');
   if (titleEl) titleEl.textContent = titles[view] || 'DeutschMeister AI';
@@ -226,7 +258,8 @@ function setActiveNav(view) {
 function initScenarioChat(scenarioId) {
   selectedScenarioId = scenarioId;
   const sc = CONVERSATION_SCENARIOS.find((s) => s.id === scenarioId) || CONVERSATION_SCENARIOS[0];
-  const opener = sc.openers[appState.level] || sc.openers.B1;
+  const continuityOpener = scenarioId === 'freies_gespraech' ? getContinuityOpener() : '';
+  const opener = continuityOpener || sc.openers[appState.level] || sc.openers.B1;
   pendingEndCorrections = [];
   streamingAssistantText = '';
   chatMessages = [
@@ -251,6 +284,7 @@ function renderView() {
   else if (currentView === 'srs') renderSrs(container);
   else if (currentView === 'assessment') renderAssessment(container);
   else if (currentView === 'settings') renderSettings(container);
+  else if (currentView === 'admin') renderAdminDashboard(container);
 }
 
 /* ==========================================================================
@@ -469,14 +503,24 @@ function updateChatDomOnly() {
         }
         ${m.support ? `<div class="muted ${appState.helpLang === 'ar' ? 'rtl' : ''}" style="margin-top:6px;">${esc(m.support)}</div>` : ''}
         ${
+          m.introducedVocab?.length
+            ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+                ${m.introducedVocab
+                  .map((v) => `<span class="badge" title="${esc(v.meaning || '')}">💡 ${esc(v.de)}${v.meaning ? ` — ${esc(v.meaning)}` : ''}</span>`)
+                  .join('')}
+              </div>`
+            : ''
+        }
+        ${
           m.role === 'assistant'
             ? `<div class="msg-actions">
                 <button class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button>
                 ${listeningModeHidden ? `<button class="btn btn-sm btn-outline btn-reveal-msg" data-idx="${idx}">👁️ Text zeigen</button>` : ''}
+                ${renderFeedbackStarsHtml(idx, m.textDe)}
               </div>`
             : ''
         }
-        ${m.role === 'assistant' && m.introducedVocab?.length ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">${m.introducedVocab.map((v) => `<span class="badge">💡 ${esc(v.de || '')}${v.meaning ? ` — ${esc(v.meaning)}` : ''}</span>`).join('')}</div>` : ''} ${m.corrections?.length ? m.corrections.map(renderCorrectionCardHtml).join('') : ''}
+        ${m.corrections?.length ? m.corrections.map(renderCorrectionCardHtml).join('') : ''}
       </div>`
     )
     .join('');
@@ -497,6 +541,7 @@ function updateChatDomOnly() {
       btn.remove();
     });
   });
+  bindFeedbackStars(box);
 
   const sumBtn = document.getElementById('btn-show-summary');
   if (sumBtn) {
@@ -535,7 +580,7 @@ function ensureLiveSession() {
   if (liveSession) return liveSession;
   liveSession = new LiveVoiceSession({
     onStateChange: (state, detail, transport) => {
-      const orb = document.getElementById('');
+      const orb = document.getElementById('btn-live-orb');
       const statusText = document.getElementById('live-status-text');
       const transportBadge = document.getElementById('live-transport-badge');
       const pauseBtn = document.getElementById('btn-live-pause');
@@ -551,7 +596,7 @@ function ensureLiveSession() {
               ? 'LiveKit WebRTC'
               : 'Hands-Free VAD + SSE Stream';
       }
-     syncLiveTimer(liveSession.active, liveSession.paused);
+      syncLiveTimer(liveSession.active, liveSession.paused);
       if (orb) {
         orb.className = 'voice-orb-btn';
         if (state === 'listening') {
@@ -580,8 +625,17 @@ function ensureLiveSession() {
       if (endBtn) endBtn.disabled = !liveSession.active;
       if (interruptBtn) interruptBtn.disabled = state !== 'speaking';
     },
-    onMetrics: (m) => { const el = document.getElementById('live-latency-badge'); if (el && m) { el.textContent = '⚡ ' + (m.totalTimeToFirstAudioMs / 1000).toFixed(2) + 's'; el.title = 'EOT: ' + m.eotDelayMs + 'ms | TTFS: ' + m.ttfsMs + 'ms | TTS: ' + m.ttsFirstAudioMs + 'ms (' + m.audioMode + ')'; el.classList.remove('hidden'); } }, onAudioLevel: (_rms, dataArray) => {
+    onAudioLevel: (_rms, dataArray) => {
       drawWaveform(document.getElementById('voice-waveform'), dataArray, liveSession.state);
+    },
+    onMetrics: (m) => {
+      const el = document.getElementById('live-latency-badge');
+      if (el && m) {
+        const sec = (m.totalTimeToFirstAudioMs / 1000).toFixed(2);
+        el.textContent = `⚡ ${sec}s`;
+        el.title = `EOT: ${m.eotDelayMs}ms | TTFS: ${m.ttfsMs}ms | TTS: ${m.ttsFirstAudioMs}ms (${m.audioMode})`;
+        el.classList.remove('hidden');
+      }
     },
     onInterimTranscript: (txt) => {
       const strip = document.getElementById('live-transcript-text');
@@ -589,10 +643,10 @@ function ensureLiveSession() {
         strip.textContent = txt ? `„${txt}“` : 'Sprich einfach auf Deutsch — automatische Satzende-Erkennung aktiv.';
       }
     },
-    onBargeIn: () => {
+    onBargeIn: (stopMs) => {
       streamingAssistantText = '';
       updateChatDomOnly();
-      showToast('⚡ KI unterbrochen — du hast das Wort!');
+      showToast(`⚡ Sofort unterbrochen (${stopMs ?? 0}ms) — du hast das Wort!`);
     },
     onUserTurn: (userText) => {
       // Run deterministic German grammar validator immediately on every spoken/typed turn
@@ -629,7 +683,8 @@ function ensureLiveSession() {
       chatMessages.push({
         role: 'assistant',
         textDe: payload.replyDe,
-        support: payload.replySupport || '', introducedVocab: Array.isArray(payload.introducedVocab) ? payload.introducedVocab : [],
+        support: payload.replySupport || '',
+        introducedVocab: Array.isArray(payload.introducedVocab) ? payload.introducedVocab : [],
         corrections: attachCorrs
       });
       recordSkillProgress('Sprechen', uniqueCorrs.length === 0 ? 3 : 1, 12);
@@ -685,58 +740,74 @@ function renderTutor(container) {
     }
 
     <div class="tutor-layout">
-
-      <!-- Right Live Voice Studio + Conversation Stream -->
-      <section class="card tutor-main-stage" style="display:flex; flex-direction:column;">
-        <!-- Live Voice Studio -->
-        <div class="voice-studio">${isEmbeddedIframe() ? `<div class="info-banner" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(99,102,241,0.08);"><span style="font-size:0.88rem;">Google Sites blockiert das Mikrofon im eingebetteten Frame. Für Live-Sprachgespräche direkt öffnen:</span><a href="${esc(getDirectTutorUrl())}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🎙️ Mit Mikrofon öffnen ↗</a></div>` : ''}
+      <!-- Primary Stage: Immersive Live Voice Studio + Conversation (First on Mobile & Desktop) -->
+      <section class="card tutor-main-stage" aria-label="Live-Gespräch mit Clara">
+        <div class="voice-studio">
+          ${
+            isEmbeddedIframe()
+              ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:var(--primary-soft); border:1px solid var(--border); padding:10px 12px; border-radius:10px;">
+                  <div style="font-size:0.85rem;"><strong>🎙️ Mikrofon im Google-Sites-Embed:</strong> Google Sites blockiert Mikrofone im eingebetteten Frame. Text-Chat &amp; Audio laufen direkt hier — für freies Sprechen öffne den Vollbild-Tab:</div>
+                  <a href="${esc(getDirectTutorUrl())}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🎙️ Mit Mikrofon öffnen ↗</a>
+                </div>`
+              : ''
+          }
           <div class="voice-studio-top">
             <div style="display:flex; align-items:center; gap:14px;">
-              <button type="button" id="btn-live-orb" class="voice-orb-btn" title="Live-Gespräch mit einem Klick starten">🎙️</button>
+              <button type="button" id="btn-live-orb" class="voice-orb-btn" aria-label="Live-Gespräch starten oder pausieren" title="Live-Gespräch mit einem Klick starten">🎙️</button>
               <div>
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <strong style="font-size:1.05rem;">Live-Gesprächsmodus (Clara)</strong>
-                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span><span id="live-timer-badge" class="badge">⏱ ${formatTimer(liveElapsedSec)}</span><span id="live-latency-badge" class="badge hidden">⚡ --s</span>
+                <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                  <strong style="font-size:1.04rem; font-family:var(--font-display);">Live-Gespräch (Clara)</strong>
+                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE</span>
+                  <span id="live-timer-badge" class="badge timer-pill" aria-label="Gesprächsdauer">⏱ ${formatTimer(liveElapsedSec)}</span>
+                  <span id="live-latency-badge" class="badge hidden">⚡ --s</span>
                 </div>
-                <div id="live-status-text" class="muted">Drücke den Mikrofon-Button einmal, um ein freihändiges Gespräch auf Deutsch zu starten.</div>
+                <div id="live-status-text" class="muted" role="status" aria-live="polite">Drücke den Mikrofon-Button einmal, um ein freies Gespräch auf Deutsch zu starten.</div>
               </div>
             </div>
 
-            <div class="voice-controls-row"><button type="button" id="btn-live-autospeak" class="btn btn-sm btn-outline">${autoSpeakEnabled ? '🔊 KI spricht: An' : '🔇 KI spricht: Aus'}</button>
+            <div class="voice-controls-row">
+              <button type="button" id="btn-live-autospeak" class="btn btn-sm btn-outline">${autoSpeakEnabled ? '🔊 Audio: An' : '🔇 Audio: Aus'}</button>
               <button type="button" id="btn-live-pause" class="btn btn-sm btn-outline" disabled>⏸ Pause</button>
               <button type="button" id="btn-live-interrupt" class="btn btn-sm btn-outline" disabled>✋ Unterbrechen</button>
               <button type="button" id="btn-live-end" class="btn btn-sm btn-danger" disabled>⏹ Beenden</button>
             </div>
           </div>
 
-          <canvas id="voice-waveform" class="waveform-canvas" width="680" height="54" aria-label="Live-Audio-Visualisierung"></canvas>
+          <canvas id="voice-waveform" class="waveform-canvas" width="680" height="52" aria-label="Live-Audio-Visualisierung"></canvas>
 
           <div class="live-transcript-strip">
             <span class="badge">Live-Transkript</span>
-            <span id="live-transcript-text" class="muted">Bereit — starte das Live-Gespräch oder tippe unten eine Nachricht.</span>
+            <span id="live-transcript-text" class="muted" aria-live="polite">Bereit — sprich frei auf Deutsch oder tippe unten eine Nachricht.</span>
           </div>
         </div>
 
         <div class="card-header" style="margin-bottom:8px;">
           <h2 class="card-title">${esc(sc.title)} · CEFR ${esc(appState.level)}</h2>
-          <button class="btn btn-sm btn-primary hidden" id="btn-show-summary">📋 Korrekturen anzeigen</button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-outline" id="btn-toggle-listen">
+              ${listeningModeHidden ? '👁️ Text zeigen' : '🎧 Hör-Modus'}
+            </button>
+            <button type="button" class="btn btn-sm btn-accent" id="btn-complete-session">📊 Sitzung auswerten</button>
+            <button type="button" class="btn btn-sm btn-primary hidden" id="btn-show-summary">📋 Korrekturen</button>
+          </div>
         </div>
 
-        <div id="chat-box" class="chat-box" aria-live="polite"></div>
+        <div id="chat-box" class="chat-box" aria-live="polite" aria-label="Gesprächsverlauf"></div>
 
         <div id="end-summary-box" class="hidden" style="margin-top:12px;"></div>
 
         <form id="chat-form" class="chat-composer">
-          <input id="chat-input" type="text" placeholder="Optional tippen (oder oben das Live-Mikrofon für freies Sprechen nutzen) …" autocomplete="off" />
+          <input id="chat-input" type="text" aria-label="Nachricht auf Deutsch eingeben" placeholder="Optional tippen oder oben per Mikrofon frei sprechen …" autocomplete="off" />
           <button type="submit" id="btn-send" class="btn btn-primary">Senden</button>
         </form>
       </section>
 
+      <!-- Coaching & Settings Rail (Right Column on Desktop, Collapsible Below on Mobile) -->
       <aside class="tutor-rail" aria-label="Gesprächs-Einstellungen und Coaching">
         <details class="card mobile-drawer-panel" open>
-          <summary>🎛️ Modus &amp; Stimme</summary>
-          <div style="margin-top:10px;">
-            <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Gesprächsszenario</label>
+          <summary><span>🎛️ Modus &amp; Stimme</span><span class="muted">▾</span></summary>
+          <div style="margin-top:12px;">
+            <label class="muted" for="tutor-scenario" style="display:block; font-weight:600; margin-bottom:4px;">Gesprächsmodus</label>
             <select id="tutor-scenario" style="width:100%; margin-bottom:8px;">
               ${CONVERSATION_SCENARIOS.map(
                 (s) => `<option value="${esc(s.id)}" ${s.id === selectedScenarioId ? 'selected' : ''}>${esc(s.title)}</option>`
@@ -747,7 +818,7 @@ function renderTutor(container) {
             ${helpBlock(sc.descriptionEn, sc.descriptionAr)}
 
             <div style="margin-top:12px;">
-              <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Korrektur-Modus</label>
+              <label class="muted" for="tutor-corr-mode" style="display:block; font-weight:600; margin-bottom:4px;">Korrektur-Modus</label>
               <select id="tutor-corr-mode" style="width:100%;">
                 <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
                 <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
@@ -755,8 +826,8 @@ function renderTutor(container) {
             </div>
 
             <div style="margin-top:12px;">
-              <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
-                <span>Sprechtempo (Audio)</span>
+              <label class="muted" for="tutor-speed" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
+                <span>Sprechtempo</span>
                 <span id="speed-val">${appState.speechRate}×</span>
               </label>
               <input type="range" id="tutor-speed" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
@@ -765,7 +836,7 @@ function renderTutor(container) {
             ${
               voices.length > 0
                 ? `<div style="margin-top:10px;">
-                    <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
+                    <label class="muted" for="tutor-voice" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
                     <select id="tutor-voice" style="width:100%;">
                       ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
                     </select>
@@ -774,16 +845,13 @@ function renderTutor(container) {
             }
 
             <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-              <button class="btn btn-sm btn-outline" id="btn-toggle-listen">
-                ${listeningModeHidden ? '👁 Text anzeigen' : '🎧 Hör-Modus'}
-              </button>
-              <button class="btn btn-sm btn-outline" id="btn-reset-chat">🔄 Neu starten</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-reset-chat" style="width:100%;">🔄 Gespräch neu starten</button>
             </div>
           </div>
         </details>
 
         <details class="card mobile-drawer-panel">
-          <summary>💬 Nützliche Redemittel</summary>
+          <summary><span>💬 Nützliche Redemittel</span><span class="muted">▾</span></summary>
           <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
             ${sc.usefulPhrases
               .map(
@@ -798,34 +866,31 @@ function renderTutor(container) {
         </details>
 
         <details class="card mobile-drawer-panel">
-          <summary>🎧 Hörverständnis-Kurztest</summary>
+          <summary><span>🎧 Hörverständnis-Kurztest</span><span class="muted">▾</span></summary>
           <div style="margin-top:10px;">
-            <button class="btn btn-sm btn-accent" id="btn-play-sc-listen">▶ Hörtext abspielen</button>
+            <button type="button" class="btn btn-sm btn-accent" id="btn-play-sc-listen">▶ Hörtext abspielen</button>
             <div style="margin-top:10px; font-weight:600; font-size:0.88rem;">${esc(sc.listeningPrompt.questionDe)}</div>
             <div id="sc-listen-options">
-              ${sc.listeningPrompt.options.map((opt, idx) => `<button class="quiz-option sc-listen-opt" data-idx="${idx}">${esc(opt)}</button>`).join('')}
+              ${sc.listeningPrompt.options.map((opt, idx) => `<button type="button" class="quiz-option sc-listen-opt" data-idx="${idx}">${esc(opt)}</button>`).join('')}
             </div>
             <div id="sc-listen-feedback" class="muted" style="margin-top:8px;"></div>
           </div>
         </details>
 
         <details class="card mobile-drawer-panel">
-          <summary>🕒 Gespeicherter Verlauf (${appState.conversationHistory.length})</summary>
+          <summary><span>🕒 Gespeicherter Verlauf (${appState.conversationHistory.length})</span><span class="muted">▾</span></summary>
           <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
             ${
               appState.conversationHistory.length === 0
-                ? `<div class="muted">Noch keine abgeschlossenen Live-Gespräche.</div>`
+                ? `<div class="muted">Beende ein Gespräch über „⏹ Beenden“, um es hier zu speichern.</div>`
                 : appState.conversationHistory
                     .slice(0, 6)
                     .map(
                       (h) => `
-                    <div class="history-row">
-                      <div>
-                        <strong>${esc(h.scenario)}</strong>
-                        <div class="muted">${esc(h.date || '')} · ${h.turns} Beiträge</div>
-                      </div>
-                      <span class="badge ${h.corrections > 0 ? 'badge-warn' : 'badge-success'}">${h.corrections}</span>
-                    </div>`
+                  <div class="history-row">
+                    <div><strong>${esc(h.scenario)}</strong><div class="muted">${esc(h.date || '')} · ${h.turns} Beiträge</div></div>
+                    <span class="badge">${h.corrections} Korr.</span>
+                  </div>`
                     )
                     .join('')
             }
@@ -836,7 +901,8 @@ function renderTutor(container) {
   `;
 
   updateChatDomOnly();
-  drawWaveform(document.getElementById('voice-waveform'), new Uint8Array(128).fill(128), 'idle'); const session = ensureLiveSession();
+  drawWaveform(document.getElementById('voice-waveform'), new Uint8Array(128).fill(128), 'idle');
+  const session = ensureLiveSession();
 
   const syncSessionConfig = () => {
     const activeSc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
@@ -846,17 +912,30 @@ function renderTutor(container) {
       helpLang: appState.helpLang,
       correctionMode: appState.correctionMode,
       speechRate: appState.speechRate,
-      voiceName: selectedVoiceName, autoSpeak: autoSpeakEnabled,
-      learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5)
+      voiceName: selectedVoiceName,
+      autoSpeak: autoSpeakEnabled,
+      learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5),
+      continuityContext: getContinuityPromptBlock()
     });
   };
   syncSessionConfig();
 
-  // One-button Start / Pause / Interrupt / End controls
-  container.querySelector('#btn-live-orb')?.addEventListener('click', () => {
+  container.querySelector('#btn-live-autospeak')?.addEventListener('click', (e) => {
+    autoSpeakEnabled = !autoSpeakEnabled;
     syncSessionConfig();
+    e.currentTarget.textContent = autoSpeakEnabled ? '🔊 KI spricht: An' : '🔇 KI spricht: Aus';
+    if (!autoSpeakEnabled) session.interruptAiSpeech();
+  });
+
+  // One-button Start / Pause / Interrupt / End controls
+  container.querySelector('#btn-live-orb')?.addEventListener('click', async () => {
+    syncSessionConfig();
+    session.primeAudio();
     if (!session.active) {
-      session.primeAudio(); session.start({ preferWebRtc: Boolean(backendCaps.openaiRealtimeWebRtcConfigured) }); if (chatMessages.length === 1 && chatMessages[0]?.role === 'assistant' && chatMessages[0]?.textDe) session.speakGreeting(chatMessages[0].textDe);
+      await session.start({ preferWebRtc: Boolean(backendCaps.openaiRealtimeWebRtcConfigured) });
+      if (session.active && chatMessages.length === 1 && chatMessages[0]?.role === 'assistant') {
+        session.speakGreeting(chatMessages[0].textDe);
+      }
     } else if (session.paused) {
       session.resume();
     } else if (session.state === 'speaking') {
@@ -866,7 +945,7 @@ function renderTutor(container) {
     }
   });
 
-  container.querySelector('#btn-live-autospeak')?.addEventListener('click', (e) => { autoSpeakEnabled = !autoSpeakEnabled; session.updateConfig({ autoSpeak: autoSpeakEnabled }); e.currentTarget.textContent = autoSpeakEnabled ? '🔊 KI spricht: An' : '🔇 KI spricht: Aus'; if (!autoSpeakEnabled) session.interruptAiSpeech(); }); container.querySelector('#btn-live-pause')?.addEventListener('click', () => {
+  container.querySelector('#btn-live-pause')?.addEventListener('click', () => {
     if (session.paused) session.resume();
     else session.pause();
   });
@@ -875,14 +954,27 @@ function renderTutor(container) {
     session.interruptAiSpeech();
   });
 
-  container.querySelector('#btn-live-end')?.addEventListener('click', () => {
+  const triggerEndReport = async () => {
     const turns = chatMessages.filter((m) => m.role === 'user').length;
     if (turns > 0) logConversationSession(sc.title, turns, pendingEndCorrections.length);
-    session.stop();
-    if (pendingEndCorrections.length > 0) {
+    if (session.active) session.stop();
+    if (turns > 0 && getV2State().authenticated) {
+      await completeSessionAndShowReport({
+        scenario: sc.title,
+        cefrLevel: appState.level,
+        durationSec: liveElapsedSec,
+        messages: chatMessages,
+        corrections: pendingEndCorrections
+      });
+    } else if (pendingEndCorrections.length > 0) {
       document.getElementById('btn-show-summary')?.click();
+    } else {
+      showToast('Führe mindestens einen Beitrag aus, um einen Leistungsbericht zu erstellen.');
     }
-  });
+  };
+
+  container.querySelector('#btn-live-end')?.addEventListener('click', triggerEndReport);
+  container.querySelector('#btn-complete-session')?.addEventListener('click', triggerEndReport);
 
   // Scenario & settings bindings
   container.querySelector('#tutor-scenario')?.addEventListener('change', (e) => {
@@ -1441,6 +1533,7 @@ function renderSrs(container) {
    ========================================================================== */
 function renderAssessment(container) {
   container.innerHTML = `
+    ${renderAnalyticsV2Html()}
     <div class="grid-2" style="margin-bottom:16px;">
       <section class="card">
         <div class="card-header">
@@ -1627,6 +1720,8 @@ function renderAssessment(container) {
     });
   });
 
+  bindAnalyticsV2Handlers(container);
+
   container.querySelector('#btn-reset-progress')?.addEventListener('click', () => {
     resetState();
     Object.assign(appState, loadState());
@@ -1637,149 +1732,132 @@ function renderAssessment(container) {
   });
 }
 
+/* ==========================================================================
+   INITIALIZATION
+   ========================================================================== */
 function renderSettings(container) {
   const fontScale = appState.fontScale || 'normal';
-  const reducedMotion = !!appState.reducedMotion;
+  const reducedMotion = Boolean(appState.reducedMotion);
+  const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
 
   container.innerHTML = `
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Lernprofil &amp; Spracheinstellungen</h2>
-          <span class="badge">${esc(appState.level)}</span>
+          <span class="badge">CEFR ${esc(appState.level)}</span>
         </div>
-
-        <div style="margin-bottom:14px;">
-          <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;" for="set-daily-goal">
-            <span>Tagesziel (Minuten)</span>
-            <span id="set-daily-goal-val">${appState.dailyGoalMinutes} Min.</span>
-          </label>
-          <input type="range" id="set-daily-goal" min="10" max="60" step="5" value="${appState.dailyGoalMinutes}" style="width:100%;" />
+        <div class="settings-row">
+          <div><strong>Tagesziel (Minuten)</strong><div class="muted">Aktuell: <span id="set-goal-val">${appState.dailyGoalMinutes}</span> Min. pro Tag</div></div>
+          <input type="range" id="set-daily-goal" min="10" max="60" step="5" value="${appState.dailyGoalMinutes}" aria-label="Tagesziel in Minuten" />
         </div>
-
-        <div style="margin-bottom:14px;">
-          <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;" for="set-corr-mode">Korrektur-Modus</label>
-          <select id="set-corr-mode" style="width:100%;">
-            <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
-            <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
+        <div class="settings-row">
+          <div><strong>Standard-Korrekturmodus</strong><div class="muted">Wann Grammatik- &amp; Stil-Feedback angezeigt wird</div></div>
+          <select id="set-corr-mode" aria-label="Standard-Korrekturmodus">
+            <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofort im Gespräch</option>
+            <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Am Ende zusammenfassen</option>
           </select>
         </div>
-
-        <div style="margin-bottom:14px;">
-          <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;" for="set-speech-rate">
-            <span>Sprechtempo (Audio)</span>
-            <span id="set-speech-rate-val">${appState.speechRate}×</span>
-          </label>
-          <input type="range" id="set-speech-rate" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
+        <div class="settings-row">
+          <div><strong>Sprechtempo (Audio)</strong><div class="muted"><span id="set-rate-val">${appState.speechRate}×</span> Wiedergabegeschwindigkeit</div></div>
+          <input type="range" id="set-speech-rate" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" aria-label="Sprechtempo" />
         </div>
       </section>
 
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Barrierefreiheit (WCAG 2.2 AA) &amp; App</h2>
-          <span class="badge badge-accent">WCAG 2.2</span>
+          <span class="badge badge-accent">PWA bereit</span>
         </div>
-
-        <div style="margin-bottom:14px;">
-          <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;" for="set-font-scale">Schriftgröße</label>
-          <select id="set-font-scale" style="width:100%;">
+        <div class="settings-row">
+          <div><strong>Textgröße</strong><div class="muted">Skaliert die gesamte Oberfläche lesefreundlich</div></div>
+          <select id="set-font-scale" aria-label="Textgröße wählen">
             <option value="normal" ${fontScale === 'normal' ? 'selected' : ''}>Normal (100%)</option>
-            <option value="large" ${fontScale === 'large' ? 'selected' : ''}>Groß (112%)</option>
+            <option value="large" ${fontScale === 'large' ? 'selected' : ''}>Groß (112,5%)</option>
             <option value="xlarge" ${fontScale === 'xlarge' ? 'selected' : ''}>Sehr groß (125%)</option>
           </select>
         </div>
-
-        <div style="display:flex; flex-direction:column; gap:10px;">
-          <button type="button" class="btn btn-outline" id="set-toggle-motion">
-            ${reducedMotion ? '♿ Reduzierte Bewegung: An' : '✨ Reduzierte Bewegung: Aus'}
-          </button>
-          <button type="button" class="btn btn-outline" id="set-toggle-theme">
-            ${appState.theme === 'dark' ? '☀️ Helles Design aktivieren' : '🌙 Dunkles Design aktivieren'}
-          </button>
-          <button type="button" class="btn btn-primary" id="set-install-pwa">
-            📲 App installieren (PWA)
-          </button>
-          <button type="button" class="btn btn-outline" id="set-export-json">
-            📥 Lernfortschritt als JSON exportieren
-          </button>
+        <div class="settings-row">
+          <div><strong>Bewegungen reduzieren</strong><div class="muted">Deaktiviert Puls- &amp; Übergangsanimationen</div></div>
+          <button type="button" id="set-toggle-motion" class="btn btn-sm btn-outline">${reducedMotion ? '✅ Aktiviert' : 'Aus'}</button>
+        </div>
+        <div class="settings-row">
+          <div><strong>Erscheinungsbild</strong><div class="muted">Helles oder dunkles Farbschema</div></div>
+          <button type="button" id="set-toggle-theme" class="btn btn-sm btn-outline">${appState.theme === 'dark' ? '☀️ Hellmodus' : '🌙 Dunkelmodus'}</button>
+        </div>
+        <div class="settings-row">
+          <div><strong>Offline-Cache &amp; Installation</strong><div class="muted">${swSupported ? 'Offline-App-Shell aktiv (Android, iOS, Windows, macOS)' : 'Service Worker wird vom Browser nicht unterstützt'}</div></div>
+          <button type="button" id="set-install-pwa" class="btn btn-sm btn-accent" ${deferredInstallPrompt ? '' : 'disabled'}>${deferredInstallPrompt ? '📲 Installieren' : 'Über Browser-Menü installierbar'}</button>
+        </div>
+        <div class="settings-row">
+          <div><strong>Lernstand sichern</strong><div class="muted">Exportiere deinen Fortschritt als JSON-Datei</div></div>
+          <button type="button" id="set-export-json" class="btn btn-sm btn-outline">💾 Exportieren</button>
         </div>
       </section>
     </div>
+    ${renderMemorySettingsHtml()}
   `;
 
   container.querySelector('#set-daily-goal')?.addEventListener('input', (e) => {
-    const val = Number(e.target.value);
-    appState.dailyGoalMinutes = val;
-    const lbl = container.querySelector('#set-daily-goal-val');
-    if (lbl) lbl.textContent = `${val} Min.`;
+    appState.dailyGoalMinutes = Number(e.target.value);
     saveState();
+    const v = container.querySelector('#set-goal-val');
+    if (v) v.textContent = String(appState.dailyGoalMinutes);
   });
-
   container.querySelector('#set-corr-mode')?.addEventListener('change', (e) => {
     appState.correctionMode = e.target.value;
     saveState();
-    showToast('✅ Korrektur-Modus gespeichert');
+    showToast('Korrekturmodus gespeichert.');
   });
-
   container.querySelector('#set-speech-rate')?.addEventListener('input', (e) => {
-    const val = Number(e.target.value);
-    appState.speechRate = val;
-    const lbl = container.querySelector('#set-speech-rate-val');
-    if (lbl) lbl.textContent = `${val}×`;
+    appState.speechRate = Number(e.target.value);
     saveState();
+    const v = container.querySelector('#set-rate-val');
+    if (v) v.textContent = `${appState.speechRate}×`;
   });
-
   container.querySelector('#set-font-scale')?.addEventListener('change', (e) => {
     appState.fontScale = e.target.value;
-    applyAccessibilityPrefs();
     saveState();
-    showToast('✅ Schriftgröße angepasst');
+    applyAccessibilityPrefs();
+    showToast('Textgröße angepasst.');
   });
-
   container.querySelector('#set-toggle-motion')?.addEventListener('click', () => {
     appState.reducedMotion = !appState.reducedMotion;
-    applyAccessibilityPrefs();
     saveState();
-    renderSettings(container);
+    applyAccessibilityPrefs();
+    renderView();
   });
-
   container.querySelector('#set-toggle-theme')?.addEventListener('click', () => {
     appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(appState.theme);
     saveState();
-    renderSettings(container);
+    applyTheme(appState.theme);
+    renderView();
   });
-
   container.querySelector('#set-install-pwa')?.addEventListener('click', async () => {
-    if (deferredInstallPrompt) {
-      deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
-    } else {
-      showToast('Nutze das Browser-Menü („Zum Startbildschirm hinzufügen“).');
-    }
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    document.getElementById('btn-install-pwa')?.classList.add('hidden');
+    renderView();
   });
-
   container.querySelector('#set-export-json')?.addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `deutschmeister-progress-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `deutschmeister-progress-${appState.level}.json`;
     a.click();
-    URL.revokeObjectURL(url);
-    showToast('✅ JSON-Export gestartet');
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Lernstand exportiert.');
   });
+  bindMemorySettingsHandlers(container, renderView);
 }
 
-/* ==========================================================================
-   INITIALIZATION
-   ========================================================================== */
 function bootstrap() {
   applyTheme(appState.theme);
   applyAccessibilityPrefs();
   initEmbedMode();
-  
 
   const levelEl = document.getElementById('select-level');
   if (levelEl) {
@@ -1809,21 +1887,23 @@ function bootstrap() {
     applyTheme(appState.theme);
   });
 
- document.getElementById('btn-topbar-settings')?.addEventListener('click', () => {
-    setActiveNav('settings');
-  });
+  document.getElementById('btn-topbar-settings')?.addEventListener('click', () => setActiveNav('settings'));
 
   document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
-    const sidebar = document.getElementById('sidebar');
-    const backdrop = document.getElementById('sidebar-backdrop');
-    const isOpen = sidebar?.classList.toggle('open');
-    backdrop?.classList.toggle('hidden', !isOpen);
-    document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', String(!!isOpen));
+    const sb = document.getElementById('sidebar');
+    const bd = document.getElementById('sidebar-backdrop');
+    const isOpen = sb?.classList.toggle('open');
+    bd?.classList.toggle('hidden', !isOpen);
+    document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   });
 
   document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileDrawer);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeMobileDrawer();
+  });
+
+  document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
+    btn.addEventListener('click', () => setActiveNav(btn.dataset.view));
   });
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -1833,22 +1913,16 @@ function bootstrap() {
   });
 
   document.getElementById('btn-install-pwa')?.addEventListener('click', async () => {
-    if (deferredInstallPrompt) {
-      deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
-    } else {
-      showToast('Nutze das Browser-Menü („Zum Startbildschirm hinzufügen“).');
-    }
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    document.getElementById('btn-install-pwa')?.classList.add('hidden');
   });
 
   if (!isEmbeddedIframe() && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-
-  document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
-    btn.addEventListener('click', () => setActiveNav(btn.dataset.view));
-  });
 
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.onvoiceschanged = () => {
@@ -1856,8 +1930,30 @@ function bootstrap() {
     };
   }
 
-  const requestedView = new URLSearchParams(window.location.search).get('view'); const validViews = ['dashboard', 'settings', 'settings', 'tutor', 'translator', 'modules', 'srs', 'assessment']; setActiveNav(validViews.includes(requestedView) ? requestedView : 'dashboard');
+  // Render immediately without blocking on backend cold-start (supports ?view=tutor deep-link)
+  const requestedView = new URLSearchParams(window.location.search).get('view');
+  const validViews = new Set(['dashboard', 'tutor', 'translator', 'modules', 'srs', 'assessment', 'settings', 'admin']);
+  setActiveNav(validViews.has(requestedView) ? requestedView : 'dashboard');
   detectBackendStatus().catch(() => {});
+  initV2Client({
+    showToast,
+    onAuthChange: (sess) => {
+      if (sess.authenticated && sess.user) {
+        appState = setCurrentUserId(sess.user.id);
+        if (sess.user.cefrLevel && !appState.placementDone) {
+          appState.level = sess.user.cefrLevel;
+          saveState();
+        }
+        const lvlEl = document.getElementById('select-level');
+        if (lvlEl) lvlEl.value = appState.level;
+        initScenarioChat(selectedScenarioId);
+      } else {
+        appState = setCurrentUserId('guest');
+        if (currentView === 'admin') currentView = 'dashboard';
+      }
+      renderView();
+    }
+  }).catch(() => {});
 }
 
 bootstrap();

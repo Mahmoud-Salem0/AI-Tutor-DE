@@ -1,0 +1,520 @@
+/**
+ * DeutschMeister AI 2.0 — Multi-LLM Intelligent Routing Engine
+ *
+ * Supports 12 modular providers across American, Chinese, European, Open-Source & Self-Hosted ecosystems:
+ * - American: Google Gemini, OpenAI, Anthropic, Meta Llama (Groq)
+ * - Chinese: DeepSeek, Qwen (Alibaba DashScope), GLM (Zhipu AI)
+ * - European & Open-Source / Inference: Mistral, OpenRouter, Together AI, Hugging Face Router, Self-Hosted OpenAI-Compatible
+ *
+ * Routing priority (never picks a weaker model just because it is free):
+ * 1. German-language conversational quality
+ * 2. Response latency (measured EMA)
+ * 3. Contextual accuracy
+ * 4. Availability & circuit-breaker reliability
+ * 5. Cost efficiency
+ */
+import { getProviderConfigsRaw, logErrorEvent, logProviderEvent, saveProviderConfigsRaw } from './storage.js';
+
+export const DEFAULT_PROVIDERS = [
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    region: 'US',
+    model: 'gemini-3.5-flash-lite',
+    envKey: 'GEMINI_API_KEY',
+    apiStyle: 'gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/',
+    enabled: true,
+    priority: 100,
+    germanQualityScore: 95,
+    contextWindow: 1000000,
+    estCostPer1kUsd: 0.00025,
+    commercialUse: 'Allowed (paid/API terms)',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    region: 'US',
+    model: 'gpt-4o-mini',
+    envKey: 'OPENAI_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    enabled: true,
+    priority: 95,
+    germanQualityScore: 94,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0.0004,
+    commercialUse: 'Allowed (API terms)',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    region: 'US',
+    model: 'claude-3-5-haiku-latest',
+    envKey: 'ANTHROPIC_API_KEY',
+    apiStyle: 'anthropic',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    enabled: true,
+    priority: 92,
+    germanQualityScore: 95,
+    contextWindow: 200000,
+    estCostPer1kUsd: 0.001,
+    commercialUse: 'Allowed (API terms)',
+    taskRoles: ['grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral AI',
+    region: 'EU',
+    model: 'mistral-small-latest',
+    envKey: 'MISTRAL_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.mistral.ai/v1/chat/completions',
+    enabled: true,
+    priority: 88,
+    germanQualityScore: 91,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0.0003,
+    commercialUse: 'Allowed (EU GDPR-friendly)',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization']
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    region: 'CN',
+    model: 'deepseek-chat',
+    envKey: 'DEEPSEEK_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.deepseek.com/chat/completions',
+    enabled: true,
+    priority: 85,
+    germanQualityScore: 89,
+    contextWindow: 64000,
+    estCostPer1kUsd: 0.00028,
+    commercialUse: 'Allowed (check data residency)',
+    taskRoles: ['grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'qwen',
+    name: 'Qwen (Alibaba DashScope)',
+    region: 'CN',
+    model: 'qwen-plus',
+    envKey: 'DASHSCOPE_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+    enabled: true,
+    priority: 83,
+    germanQualityScore: 88,
+    contextWindow: 131072,
+    estCostPer1kUsd: 0.0004,
+    commercialUse: 'Allowed (API terms)',
+    taskRoles: ['live_voice', 'translation', 'session_report', 'summarization']
+  },
+  {
+    id: 'glm',
+    name: 'GLM / Zhipu AI',
+    region: 'CN',
+    model: 'glm-4-plus',
+    envKey: 'ZHIPU_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+    enabled: true,
+    priority: 78,
+    germanQualityScore: 84,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0.0005,
+    commercialUse: 'Allowed (API terms)',
+    taskRoles: ['translation', 'summarization', 'recommendations']
+  },
+  {
+    id: 'groq',
+    name: 'Groq (Meta Llama 3.3)',
+    region: 'US / Open-Weight',
+    model: 'llama-3.3-70b-versatile',
+    envKey: 'GROQ_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+    enabled: true,
+    priority: 86,
+    germanQualityScore: 87,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0.0006,
+    commercialUse: 'Llama 3.3 Community License',
+    taskRoles: ['live_voice', 'summarization', 'recommendations']
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter (Multi-Model Gateway)',
+    region: 'US / Global',
+    model: 'meta-llama/llama-3.3-70b-instruct',
+    envKey: 'OPENROUTER_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    enabled: true,
+    priority: 82,
+    germanQualityScore: 88,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0.0005,
+    commercialUse: 'Varies by upstream model',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report']
+  },
+  {
+    id: 'together',
+    name: 'Together AI (Qwen / Llama)',
+    region: 'US / Open-Weight',
+    model: 'Qwen/Qwen2.5-72B-Instruct-Turbo',
+    envKey: 'TOGETHER_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.together.xyz/v1/chat/completions',
+    enabled: true,
+    priority: 80,
+    germanQualityScore: 87,
+    contextWindow: 32768,
+    estCostPer1kUsd: 0.0009,
+    commercialUse: 'Apache 2.0 (Qwen 2.5)',
+    taskRoles: ['grammar_analysis', 'session_report', 'summarization']
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face Inference Router',
+    region: 'US / EU Open-Source',
+    model: 'Qwen/Qwen2.5-72B-Instruct',
+    envKey: 'HF_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://router.huggingface.co/v1/chat/completions',
+    enabled: true,
+    priority: 74,
+    germanQualityScore: 85,
+    contextWindow: 32768,
+    estCostPer1kUsd: 0.0004,
+    commercialUse: 'Per-model license',
+    taskRoles: ['translation', 'summarization']
+  },
+  {
+    id: 'self_hosted',
+    name: 'Self-Hosted OpenAI-Compatible (Ollama/vLLM)',
+    region: 'Self-Hosted',
+    model: 'qwen2.5:14b-instruct',
+    envKey: 'SELF_HOSTED_LLM_URL',
+    apiStyle: 'openai',
+    endpoint: '',
+    enabled: false,
+    priority: 70,
+    germanQualityScore: 82,
+    contextWindow: 32768,
+    estCostPer1kUsd: 0,
+    commercialUse: 'Self-hosted open weights',
+    taskRoles: ['live_voice', 'grammar_analysis', 'summarization']
+  }
+];
+
+// In-memory circuit breaker + rolling telemetry (also flushed to Logs/AI_Providers/)
+const telemetryMap = new Map();
+
+function getTelemetry(providerId) {
+  if (!telemetryMap.has(providerId)) {
+    telemetryMap.set(providerId, {
+      calls: 0,
+      successes: 0,
+      errors: 0,
+      avgLatencyMs: 0,
+      estimatedCostUsd: 0,
+      lastStatus: 'untested',
+      lastError: '',
+      cooldownUntil: 0
+    });
+  }
+  return telemetryMap.get(providerId);
+}
+
+export async function getProviderRegistry(env = process.env) {
+  const saved = await getProviderConfigsRaw();
+  const overrides = new Map((Array.isArray(saved) ? saved : []).map((p) => [p.id, p]));
+
+  return DEFAULT_PROVIDERS.map((def) => {
+    const ov = overrides.get(def.id) || {};
+    const merged = { ...def, ...ov };
+    const hasCredential =
+      def.id === 'self_hosted'
+        ? Boolean(String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim())
+        : Boolean(String(env[def.envKey] || '').trim());
+    const t = getTelemetry(def.id);
+    const errorRate = t.calls > 0 ? Number(((t.errors / t.calls) * 100).toFixed(1)) : 0;
+    const inCooldown = Date.now() < t.cooldownUntil;
+
+    return {
+      ...merged,
+      endpoint: def.id === 'self_hosted' ? String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim() : merged.endpoint,
+      configured: hasCredential,
+      available: Boolean(merged.enabled && hasCredential && !inCooldown),
+      inCooldown,
+      telemetry: {
+        calls: t.calls,
+        successes: t.successes,
+        errors: t.errors,
+        errorRate,
+        avgLatencyMs: Math.round(t.avgLatencyMs),
+        estimatedCostUsd: Number(t.estimatedCostUsd.toFixed(5)),
+        lastStatus: hasCredential ? (inCooldown ? 'rate_limited_or_down' : t.lastStatus) : 'unconfigured',
+        lastError: t.lastError
+      }
+    };
+  });
+}
+
+export async function updateProviderConfig(providerId, patch, env = process.env) {
+  const list = await getProviderRegistry(env);
+  const exists = list.find((p) => p.id === providerId);
+  if (!exists) return null;
+
+  const saved = (await getProviderConfigsRaw()) || [];
+  const nextList = saved.filter((p) => p.id !== providerId);
+  nextList.push({
+    id: providerId,
+    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : exists.enabled,
+    priority: typeof patch.priority === 'number' ? Math.max(1, Math.min(100, patch.priority)) : exists.priority,
+    model: typeof patch.model === 'string' && patch.model.trim() ? patch.model.trim() : exists.model,
+    updatedAt: new Date().toISOString()
+  });
+  await saveProviderConfigsRaw(nextList);
+  return (await getProviderRegistry(env)).find((p) => p.id === providerId);
+}
+
+export function scoreProviderForTask(provider, taskType = 'live_voice') {
+  if (!provider.available) return -1;
+  const qualityWeight = provider.germanQualityScore * 0.45;
+  const priorityWeight = provider.priority * 0.25;
+  const roleBonus = provider.taskRoles.includes(taskType) ? 10 : 0;
+  const latencyPenalty =
+    taskType === 'live_voice' && provider.telemetry.avgLatencyMs > 0
+      ? Math.min(20, provider.telemetry.avgLatencyMs / 250)
+      : 0;
+  const errorPenalty = Math.min(25, provider.telemetry.errorRate * 0.5);
+  return qualityWeight + priorityWeight + roleBonus - latencyPenalty - errorPenalty;
+}
+
+export async function selectRankedProviders(taskType = 'live_voice', env = process.env) {
+  const registry = await getProviderRegistry(env);
+  return registry
+    .filter((p) => p.available)
+    .map((p) => ({ provider: p, score: scoreProviderForTask(p, taskType) }))
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.provider);
+}
+
+function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300, errorMessage = '', taskType = 'chat' }) {
+  const t = getTelemetry(provider.id);
+  t.calls += 1;
+  if (ok) {
+    t.successes += 1;
+    t.lastStatus = 'healthy';
+    t.lastError = '';
+    t.cooldownUntil = 0;
+    t.avgLatencyMs = t.avgLatencyMs === 0 ? latencyMs : t.avgLatencyMs * 0.7 + latencyMs * 0.3;
+    t.estimatedCostUsd += (estTokens / 1000) * (provider.estCostPer1kUsd || 0);
+  } else {
+    t.errors += 1;
+    t.lastStatus = httpStatus === 429 ? 'rate_limited' : 'error';
+    t.lastError = String(errorMessage || `HTTP ${httpStatus}`).slice(0, 200);
+    // 60s circuit-breaker cooldown on 429 or 5xx/timeout
+    t.cooldownUntil = Date.now() + 60_000;
+  }
+
+  logProviderEvent({
+    providerId: provider.id,
+    model: provider.model,
+    taskType,
+    ok,
+    latencyMs,
+    httpStatus,
+    estTokens,
+    errorMessage: ok ? '' : t.lastError
+  }).catch(() => {});
+
+  if (!ok) {
+    logErrorEvent({
+      source: 'llm-router',
+      providerId: provider.id,
+      httpStatus,
+      message: t.lastError
+    }).catch(() => {});
+  }
+}
+
+async function invokeSingleProvider(provider, { systemPrompt, messages, maxTokens = 450, temperature = 0.55 }, env = process.env, fetchImpl = fetch) {
+  const started = Date.now();
+  const apiKey = String(env[provider.envKey] || '').trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 14_000);
+
+  try {
+    if (provider.apiStyle === 'gemini') {
+      const endpoint = `${provider.endpoint}${encodeURIComponent(provider.model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const contents = messages.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m.content || '') }]
+      }));
+      const resp = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: { temperature, maxOutputTokens: maxTokens }
+        })
+      });
+      const latencyMs = Date.now() - started;
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        return { ok: false, httpStatus: resp.status, latencyMs, error: txt.slice(0, 180) || `HTTP ${resp.status}` };
+      }
+      const data = await resp.json();
+      const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+      return { ok: true, httpStatus: 200, latencyMs, text, estTokens: Math.ceil((systemPrompt.length + text.length) / 4) };
+    }
+
+    if (provider.apiStyle === 'anthropic') {
+      const resp = await fetchImpl(provider.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01'
+        },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          model: provider.model,
+          max_tokens: maxTokens,
+          temperature,
+          system: systemPrompt,
+          messages: messages.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
+        })
+      });
+      const latencyMs = Date.now() - started;
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        return { ok: false, httpStatus: resp.status, latencyMs, error: txt.slice(0, 180) || `HTTP ${resp.status}` };
+      }
+      const data = await resp.json();
+      const text = (data?.content || []).map((c) => c.text || '').join('');
+      return { ok: true, httpStatus: 200, latencyMs, text, estTokens: Math.ceil((systemPrompt.length + text.length) / 4) };
+    }
+
+    // OpenAI-compatible (OpenAI, Mistral, DeepSeek, Qwen, GLM, Groq, OpenRouter, Together, HF, Self-Hosted)
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey && provider.id !== 'self_hosted') headers.Authorization = `Bearer ${apiKey}`;
+    if (provider.id === 'self_hosted' && env.SELF_HOSTED_LLM_KEY) headers.Authorization = `Bearer ${env.SELF_HOSTED_LLM_KEY}`;
+    const resp = await fetchImpl(provider.endpoint, {
+      method: 'POST',
+      headers,
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        model: provider.model,
+        temperature,
+        max_tokens: maxTokens,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          ...messages.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
+        ]
+      })
+    });
+    const latencyMs = Date.now() - started;
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      return { ok: false, httpStatus: resp.status, latencyMs, error: txt.slice(0, 180) || `HTTP ${resp.status}` };
+    }
+    const data = await resp.json();
+    const text = data?.choices?.[0]?.message?.content || '';
+    return { ok: true, httpStatus: 200, latencyMs, text, estTokens: Math.ceil((systemPrompt.length + text.length) / 4) };
+  } catch (err) {
+    return { ok: false, httpStatus: err.name === 'AbortError' ? 504 : 502, latencyMs: Date.now() - started, error: err.message || 'Network error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Routes a completion request across ranked healthy providers with automatic failover
+ * while preserving the complete conversation history across provider switches.
+ */
+export async function routeCompletion(
+  { taskType = 'live_voice', systemPrompt, messages, maxTokens = 450, temperature = 0.55 },
+  { env = process.env, fetchImpl = fetch, preferredProviderId = '' } = {}
+) {
+  let ranked = await selectRankedProviders(taskType, env);
+  if (preferredProviderId) {
+    ranked = [
+      ...ranked.filter((p) => p.id === preferredProviderId),
+      ...ranked.filter((p) => p.id !== preferredProviderId)
+    ];
+  }
+
+  if (ranked.length === 0) {
+    return { ok: false, status: 503, error: 'Kein konfigurierter KI-Anbieter verfügbar.', attempts: [] };
+  }
+
+  const attempts = [];
+  for (const provider of ranked) {
+    const res = await invokeSingleProvider(provider, { systemPrompt, messages, maxTokens, temperature }, env, fetchImpl);
+    recordTelemetry(provider, { ...res, taskType });
+    attempts.push({
+      providerId: provider.id,
+      model: provider.model,
+      ok: res.ok,
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      error: res.ok ? '' : res.error
+    });
+    if (res.ok && res.text) {
+      return {
+        ok: true,
+        status: 200,
+        providerId: provider.id,
+        providerName: provider.name,
+        model: provider.model,
+        latencyMs: res.latencyMs,
+        text: res.text,
+        fallbackUsed: attempts.length > 1,
+        attempts
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    status: 502,
+    error: 'Alle verfügbaren KI-Anbieter haben einen Fehler gemeldet.',
+    attempts
+  };
+}
+
+export async function testProviderConnection(providerId, env = process.env) {
+  const registry = await getProviderRegistry(env);
+  const provider = registry.find((p) => p.id === providerId);
+  if (!provider) return { ok: false, error: 'Provider nicht gefunden.' };
+  if (!provider.configured) return { ok: false, error: `Umgebungsvariable ${provider.envKey} ist nicht gesetzt.` };
+
+  const res = await invokeSingleProvider(
+    provider,
+    {
+      systemPrompt: 'Antworte mit genau einem Wort: Bereit.',
+      messages: [{ role: 'user', content: 'Test' }],
+      maxTokens: 16,
+      temperature: 0
+    },
+    env
+  );
+  recordTelemetry(provider, { ...res, taskType: 'health_check' });
+  return {
+    ok: res.ok,
+    providerId: provider.id,
+    model: provider.model,
+    latencyMs: res.latencyMs,
+    httpStatus: res.httpStatus,
+    replyPreview: res.ok ? String(res.text || '').slice(0, 60) : '',
+    error: res.ok ? '' : res.error
+  };
+}

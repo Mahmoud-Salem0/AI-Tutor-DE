@@ -1,11 +1,26 @@
 {
   "outputDirectory": "public",
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/auth/:path*", "destination": "/api/v2" },
+    { "source": "/api/memory", "destination": "/api/v2" },
+    { "source": "/api/memory/:path*", "destination": "/api/v2" },
+    { "source": "/api/sessions/:path*", "destination": "/api/v2" },
+    { "source": "/api/reports", "destination": "/api/v2" },
+    { "source": "/api/reports/:path*", "destination": "/api/v2" },
+    { "source": "/api/feedback", "destination": "/api/v2" },
+    { "source": "/api/tutor-routed", "destination": "/api/v2" },
+    { "source": "/api/users/:path*", "destination": "/api/v2" },
+    { "source": "/api/admin/:path*", "destination": "/api/v2" }
+  ],
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "Content-Security-Policy", "value": "frame-ancestors 'self' https://sites.google.com https://*.googleusercontent.com https://*.gstatic.com" },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'self' https://sites.google.com https://*.googleusercontent.com https://*.gstatic.com"
+        },
         {
           "key": "Permissions-Policy",
           "value": "microphone=*, autoplay=*"

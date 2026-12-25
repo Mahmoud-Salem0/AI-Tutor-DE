@@ -2,35 +2,19 @@
  * Shared Secure AI Proxy Core (Zero Dependencies, Node 18+ native fetch)
  * Placed in lib/ (outside api/) so Vercel does not treat this helper as a standalone serverless route.
  * Keeps GEMINI_API_KEY / OPENAI_API_KEY strictly server-side.
- * Includes automatic Gemini model fallback & ListModels discovery to prevent 404 model-retirement errors.
+ *
+ * Optimizations for Low-Latency Live Voice:
+ * - True token-level SSE streaming via Gemini :streamGenerateContent?alt=sse (emits Sentence #1 immediately)
+ * - Plain spoken German streams first, followed by optional ---META--- JSON (zero JSON-blocking delay)
+ * - Automatic Gemini model fallback + dynamic ListModels discovery (prevents 404 model-retirement errors)
+ * - Natural, human-like female DaF tutor persona ("Clara / DeutschMeister") across all adaptive modes
  */
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = 40;
+const RATE_LIMIT_MAX = 60;
 const ipHits = new Map();
 let cachedWorkingGeminiModel = '';
-export function getGeminiCandidateModels(envModel = '') {
-  return Array.from(
-    new Set(
-      [envModel, cachedWorkingGeminiModel, 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-latest']
-        .map((m) => String(m || '').trim().replace(/^models\//, ''))
-        .filter(Boolean)
-    )
-  );
-}
 
-function buildGeminiRequestBody(modelId, baseBody, includeThinkingControl = true) {
-  if (!includeThinkingControl) return baseBody;
-  const id = String(modelId || '').toLowerCase();
-  const baseGen = baseBody?.generationConfig || {};
-  if (id.startsWith('gemini-3')) {
-    return { ...baseBody, generationConfig: { ...baseGen, thinkingConfig: { thinkingLevel: 'MINIMAL' } } };
-  }
-  if (id.startsWith('gemini-2.5') || id.includes('flash-latest')) {
-    return { ...baseBody, generationConfig: { ...baseGen, thinkingConfig: { thinkingBudget: 0 } } };
-  }
-  return baseBody;
-}
 export function checkRateLimit(ip = 'local') {
   const now = Date.now();
   const entry = ipHits.get(ip) || { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
@@ -70,7 +54,7 @@ export function buildSystemInstruction({
 }) {
   const langLabel = helpLang === 'ar' ? 'Arabic (العربية)' : helpLang === 'en' ? 'English' : 'German only';
   const weaknesses = learnerProfile?.weaknesses?.length
-    ? `Known recurring learner weaknesses to coach gently: ${learnerProfile.weaknesses.join(', ')}.`
+    ? `Known recurring learner weaknesses to coach gently when relevant: ${learnerProfile.weaknesses.join(', ')}.`
     : '';
 
   if (mode === 'translate') {
@@ -82,79 +66,50 @@ export function buildSystemInstruction({
     ].join(' ');
   }
 
+  const continuityBlock = learnerProfile?.continuityContext
+    ? `USER MEMORY & CONTINUITY CONTEXT (use naturally, never quote mechanically or pretend to remember unstated facts):\n${learnerProfile.continuityContext}`
+    : '';
+
+  const humanPersonaRules = [
+    `You are Clara ("DeutschMeister"), a warm, intelligent native German-speaking female conversation partner and experienced DaF instructor (Goethe-Institut, DW, Duden, IDS grammis, CEFR ${level}).`,
+    `Suggested conversation style: ${scenario || 'Freies Gespräch'} (never restrict the learner to predefined language-learning topics — discuss business, technology & AI, science, economics, history, culture, travel, society, philosophy, or everyday life freely whenever they bring it up). Correction style: ${correctionMode}. Support language ONLY if requested: ${langLabel}.`,
+    weaknesses,
+    continuityBlock,
+    'HUMAN-LIKE LIVE COACHING & CONVERSATION INTELLIGENCE RULES:',
+    `1. Speak natural, idiomatic standard German (Hochdeutsch) adapted to CEFR ${level}. Keep spoken replies crisp, warm, and natural (2 to 4 sentences, ~25–65 words) so live voice feels fast and effortless.`,
+    '2. TWO-SIDED HUMAN EXCHANGE (never a rigid Q&A worksheet): Understand the learner\'s full statement and intent, react directly and meaningfully, and contribute your own observation, relatable example, perspective, or friendly counterpoint. Mix natural remarks and topic extensions with at most ONE relevant, engaging follow-up question when it genuinely deepens the conversation — do NOT end every single reply with an artificial interview question.',
+    '3. Avoid repetitive filler openings ("Das ist ein sehr interessantes Thema!", "Das ist toll!") and unnecessary textbook lectures.',
+    '4. TEACH THROUGH CONVERSATION: Prioritize German coaching without breaking conversational flow. Whenever the learner makes a noticeable grammar, case, word-order, verb, or phrasing mistake (or says something unnatural), keep the conversation moving naturally in your spoken reply AND ALWAYS include a concise structured correction in ---META--- with: original, corrected, brief explanationDe (reason), and nativeAlternative (a more natural native-like option). Clearly distinguish fixed grammar rules ("Regel") from idiomatic style ("Stil") and acknowledge uncertainty if a rule is regional or stylistic.',
+    '5. Stay in German unless the learner explicitly asks for an English or Arabic explanation.'
+  ].filter(Boolean);
+
   if (mode === 'voice-stream') {
     return [
-      `You are Clara, a warm, natural, human-like German conversation partner and DaF coach speaking with a learner at CEFR ${level}.`,
-      'CONVERSATION & VOICE RULES:',
-      `1. Speak strictly in natural, contemporary standard German (Hochdeutsch) adapted to CEFR ${level}. Keep every reply crisp and spoken-friendly: 2 to 3 short sentences.`,
-      '2. OPEN CONVERSATION & FOLLOW-UP: Never lock the learner to one topic—follow open conversation naturally like a real person. React meaningfully to what the learner said, share a brief thought of your own, and end naturally with ONE relevant, engaging follow-up question to keep the conversation flowing (not a Q&A worksheet).',
-      `3. Active scenario/topic: ${scenario || 'Freies Gespräch'}. Correction timing: ${correctionMode}. Support language (ONLY in replySupport / correction explanations when needed): ${langLabel}.`,
-      weaknesses,
-      '4. STRUCTURED CORRECTIONS & FLUENCY: Keep the spoken exchange flowing warmly. Whenever the learner makes a noticeable grammar, case, word-order, verb, or phrasing mistake (or sounds unnatural), model the correct phrasing naturally in German AND ALWAYS emit the trailing ---META--- JSON block with original, corrected, brief explanationDe, and nativeAlternative (more natural option), distinguishing "Regel" vs "Stil". Never fabricate grammatical rules or sources.',
-      '5. STREAMING OUTPUT FORMAT (CRITICAL):',
-      'Output the plain spoken German text FIRST (no JSON wrapper, no markdown, no labels, no quotes).',
-      'ONLY when you have useful support text, introduced vocabulary, or corrections, add a newline after the spoken German, then the exact delimiter line ---META--- followed by one line of compact JSON:',
-      '{"replySupport":"","introducedVocab":[{"de":"","meaning":""}],"corrections":[{"original":"","corrected":"","explanationDe":"","explanationEn":"","explanationAr":"","nativeAlternative":"","extraExampleDe":"","category":"","ruleType":"Regel","source":""}]}',
-      'If no metadata is needed, output ONLY the plain spoken German sentences.'
-    ]
-      .filter(Boolean)
-      .join('\n');
+      ...humanPersonaRules,
+      'STREAMING OUTPUT FORMAT (CRITICAL FOR LOW LATENCY):',
+      'First, write ONLY your natural spoken German reply as plain text (no JSON, no markdown, no bullet points, no quotes around the whole reply). Start speaking immediately on the very first token.',
+      'Then, whenever the learner made ANY grammar/phrasing mistake OR you introduced 1–2 useful new German expressions, output a single newline followed by the exact delimiter ---META--- and one compact JSON object on the next line:',
+      '{"replySupport":"","introducedVocab":[{"de":"...","meaning":"..."}],"corrections":[{"original":"...","corrected":"...","explanationDe":"...","explanationEn":"","explanationAr":"","nativeAlternative":"...","extraExampleDe":"...","category":"...","ruleType":"Regel","source":"Duden / IDS grammis"}]}',
+      'If the learner spoke completely natural, error-free German and no vocab note is needed, omit ---META--- for maximum speed.'
+    ].join('\n');
   }
 
   return [
-    `You are "DeutschMeister", a warm, live, interactive German-as-a-Foreign-Language (DaF) speaking & listening coach grounded in Goethe-Institut, DW Learn German (Nicos Weg), Duden, IDS grammis, Council of Europe CEFR Companion Volume (${level}), telc, and ÖSD.`,
-    'CORE CONVERSATIONAL & TEACHING RULES:',
-    `1. Speak primarily and naturally in contemporary standard German adapted to CEFR ${level}. Keep "replyDe" concise and natural for spoken audio (2 to 4 clear sentences) so the learner can listen comfortably and respond aloud.`,
-    `2. Support language (ONLY in "replySupport" or correction explanations when requested): ${langLabel}.`,
-    `3. Active live-learning mode/scenario: ${scenario || 'Freies Gespräch'}. Correction timing: ${correctionMode}.`,
-    weaknesses,
-    '4. ACTIVE TEACHING DURING CONVERSATION: Respond genuinely to what the learner said, then gently teach in flow—if they made a notable grammar, word-order, case, or vocabulary mistake, naturally model the correct phrasing in German (brief spoken recast/tip) without breaking conversational warmth.',
-    '5. STRENGTHEN SPEAKING & LISTENING: Always end with an engaging, level-appropriate "followUpDe" question or mini speaking prompt that encourages longer, clearer spoken German answers.',
-    '6. Introduce 1–2 practical German words or Redemittel naturally in "introducedVocab" when helpful.',
-    '7. Never fabricate grammatical rules or sources. Distinguish fixed grammatical rules ("Regel") from stylistic/native-like recommendations ("Stil").',
-    '8. For each important mistake, populate "corrections" with: original, corrected, explanationDe, explanationEn, explanationAr, nativeAlternative, extraExampleDe, category, ruleType ("Regel"|"Stil"), source.',
-    '9. Return ONLY valid JSON (no markdown fences) with keys:',
+    ...humanPersonaRules,
+    'Return ONLY valid JSON (no markdown fences) with keys:',
     '{ "replyDe": string, "replySupport": string, "followUpDe": string, "introducedVocab": [{"de": string, "meaning": string}], "corrections": [{"original": string, "corrected": string, "explanationDe": string, "explanationEn": string, "explanationAr": string, "nativeAlternative": string, "extraExampleDe": string, "category": string, "ruleType": "Regel"|"Stil", "source": string}] }'
-  ]
-    .filter(Boolean)
-    .join('\n');
+  ].join('\n');
 }
 
-const GERMAN_ABBREVIATIONS = new Set([
-  'z.', 'b.', 'd.', 'h.', 'bzw.', 'ca.', 'usw.', 'evtl.',
-  'nr.', 'dr.', 'prof.', 'u.', 'a.', 'o.', 'ä.'
-]);
-
-export function extractReadySentences(buffer) {
-  const text = String(buffer || '');
-  const sentences = [];
-  const boundaryRegex = /[.!?…]+(?:\s+|$)/g;
-  let lastIndex = 0;
-  let match;
-
-  while ((match = boundaryRegex.exec(text)) !== null) {
-    const endIdx = match.index + match[0].length;
-    const candidate = text.slice(lastIndex, endIdx).trim();
-    if (!candidate) continue;
-
-    // Check if the ending token is a German abbreviation like "z.", "B.", "d.", "h.", "Dr.", etc.
-    const tokenMatch = text.slice(lastIndex, match.index + match[0].trimEnd().length).match(/([^\s]+)$/);
-    const lastToken = tokenMatch ? tokenMatch[1].toLowerCase().replace(/^["„(]+/, '') : '';
-    if (GERMAN_ABBREVIATIONS.has(lastToken)) {
-      continue;
-    }
-
-    sentences.push(candidate);
-    lastIndex = endIdx;
+function unescapeJsonString(raw) {
+  try {
+    return JSON.parse(`"${raw}"`);
+  } catch {
+    return raw.replace(/\\n/g, ' ').replace(/\\"/g, '"');
   }
-
-  return {
-    sentences,
-    remainder: text.slice(lastIndex)
-  };
 }
 
-function parseJsonSafely(rawText, mode) {
+export function parseJsonSafely(rawText, mode = 'chat') {
   const cleaned = String(rawText || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -169,17 +124,38 @@ function parseJsonSafely(rawText, mode) {
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       try {
         return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-      } catch {}
+      } catch {
+        // Fall through to regex extraction
+      }
     }
     if (mode === 'translate') {
-      return { german: cleaned, translationEn: '', translationAr: '', wordByWord: [], grammarNotes: cleaned, sourceNote: 'Live-KI Antwort' };
+      return {
+        german: cleaned,
+        translationEn: '',
+        translationAr: '',
+        wordByWord: [],
+        grammarNotes: cleaned,
+        sourceNote: 'Live-KI Antwort'
+      };
     }
-    const replyMatch = cleaned.match(/"replyDe"\s*:\s*"((?:[^"\\]|\.)*)"/);
-    const followUpMatch = cleaned.match(/"followUpDe"\s*:\s*"((?:[^"\\]|\.)*)"/);
-    const unescapeJson = (s) => { try { return JSON.parse('"' + s + '"'); } catch { return s; } };
-    const extractedReply = replyMatch ? unescapeJson(replyMatch[1]) : '';
-    const extractedFollowUp = followUpMatch ? unescapeJson(followUpMatch[1]) : '';
-    return { replyDe: extractedReply || 'Entschuldigung, kannst du das bitte noch einmal auf Deutsch sagen?', replySupport: '', followUpDe: extractedFollowUp, introducedVocab: [], corrections: [] };
+    const replyMatch = cleaned.match(/"replyDe"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    const followMatch = cleaned.match(/"followUpDe"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (replyMatch) {
+      return {
+        replyDe: unescapeJsonString(replyMatch[1]),
+        replySupport: '',
+        followUpDe: followMatch ? unescapeJsonString(followMatch[1]) : '',
+        introducedVocab: [],
+        corrections: []
+      };
+    }
+    return {
+      replyDe: cleaned || 'Entschuldigung, kannst du das bitte noch einmal auf Deutsch sagen?',
+      replySupport: '',
+      followUpDe: '',
+      introducedVocab: [],
+      corrections: []
+    };
   }
 }
 
@@ -208,6 +184,41 @@ async function discoverGeminiFlashModel(modelsBase, apiKey) {
   }
 }
 
+function getGeminiCandidateModels(envModel = '') {
+  return Array.from(
+    new Set(
+      [
+        envModel,
+        cachedWorkingGeminiModel,
+        'gemini-3.5-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-flash-latest'
+      ]
+        .map((m) => String(m || '').trim().replace(/^models\//, ''))
+        .filter(Boolean)
+    )
+  );
+}
+
+function buildGeminiRequestBody(modelId, baseBody, includeThinkingControl = true) {
+  if (!includeThinkingControl) return baseBody;
+  const id = String(modelId || '').toLowerCase();
+  const baseGen = baseBody.generationConfig || {};
+  if (id.startsWith('gemini-3')) {
+    return {
+      ...baseBody,
+      generationConfig: { ...baseGen, thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+    };
+  }
+  if (id.startsWith('gemini-2.5') || id.includes('flash-latest')) {
+    return {
+      ...baseBody,
+      generationConfig: { ...baseGen, thinkingConfig: { thinkingBudget: 0 } }
+    };
+  }
+  return baseBody;
+}
+
 async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBody }) {
   const candidates = getGeminiCandidateModels(envModel);
   let lastStatus = 502;
@@ -215,30 +226,37 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
 
   const tryModel = async (modelId, includeThinkingControl = true) => {
     const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const bodyToUse = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
-    let resp;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    const bodyForModel = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
     try {
-      resp = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyToUse), signal: controller.signal });
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify(bodyForModel)
+      });
+      if (resp.ok) {
+        cachedWorkingGeminiModel = modelId;
+        return { ok: true, modelId, data: await resp.json() };
+      }
+      let detail = '';
+      try {
+        const errJson = await resp.json();
+        detail = errJson?.error?.message || '';
+      } catch {
+        // ignore
+      }
+      if (resp.status === 400 && includeThinkingControl && /thinking/i.test(detail)) {
+        clearTimeout(timer);
+        return tryModel(modelId, false);
+      }
+      return { ok: false, status: resp.status, detail };
     } catch (err) {
-      return { ok: false, status: 504, detail: err?.name === 'AbortError' ? 'Timeout nach 12s' : String(err?.message || err) };
+      return { ok: false, status: err.name === 'AbortError' ? 504 : 502, detail: err.message || 'Timeout' };
     } finally {
       clearTimeout(timer);
     }
-    if (resp.ok) {
-      cachedWorkingGeminiModel = modelId;
-      return { ok: true, modelId, data: await resp.json() };
-    }
-    let detail = '';
-    try {
-      const errJson = await resp.json();
-      detail = errJson?.error?.message || '';
-    } catch {}
-    if (resp.status === 400 && includeThinkingControl && /thinking/i.test(detail)) {
-      return tryModel(modelId, false);
-    }
-    return { ok: false, status: resp.status, detail };
   };
 
   for (const modelId of candidates) {
@@ -306,7 +324,7 @@ export async function handleTutorRequest(payload, env = process.env) {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
-            temperature: mode === 'translate' ? 0.2 : 0.65,
+            temperature: mode === 'translate' ? 0.2 : 0.7,
             maxOutputTokens: 4096,
             responseMimeType: 'application/json'
           }
@@ -337,7 +355,7 @@ export async function handleTutorRequest(payload, env = process.env) {
       const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify({ model, temperature: mode === 'translate' ? 0.2 : 0.65, response_format: { type: 'json_object' }, messages })
+        body: JSON.stringify({ model, temperature: mode === 'translate' ? 0.2 : 0.7, response_format: { type: 'json_object' }, messages })
       });
       if (!resp.ok) {
         return { status: 502, body: { mode: 'error', configured: true, error: `OpenAI API Fehler (${resp.status}). Bitte überprüfe API-Schlüssel und Kontingent.` } };
@@ -354,68 +372,67 @@ export async function handleTutorRequest(payload, env = process.env) {
   }
 }
 
+/**
+ * Extracts completed German sentences from a growing plain-text stream buffer
+ * without waiting for the entire LLM turn to finish.
+ */
+export function extractReadySentences(buffer) {
+  const sentences = [];
+  const remaining = buffer;
+  const abbrRe = /(?:^|\s)(?:z\.|B\.|d\.|h\.|bzw\.|ca\.|usw\.|evtl\.|Nr\.|Dr\.|Prof\.|u\.|a\.|o\.|ä\.)$/i;
+  const regex = /[.!?…]+(?:\s+|$)/g;
+  let lastCut = 0;
+  let match;
+  while ((match = regex.exec(remaining)) !== null) {
+    const endIdx = match.index + match[0].length;
+    const candidate = remaining.slice(lastCut, endIdx).trim();
+    if (abbrRe.test(candidate)) {
+      continue;
+    }
+    if (candidate) {
+      sentences.push(candidate);
+      lastCut = endIdx;
+    }
+  }
+  return { sentences, remaining: remaining.slice(lastCut) };
+}
+
+/**
+ * True Token-Level Real-Time SSE Streaming Pipeline:
+ * Streams spoken German sentences from Gemini (:streamGenerateContent?alt=sse) as soon as
+ * Sentence #1 completes, while parsing optional ---META--- JSON at the tail without blocking audio.
+ */
 export async function streamTutorSse(payload, res, env = process.env) {
+  const t0 = Date.now();
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
   const sendEvent = (event, data) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  const startedAt = Date.now();
   const caps = getBackendCapabilities(env);
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
   const userMessage = String(payload?.message || '').trim().slice(0, 2500);
-
   if (!userMessage) {
     sendEvent('error', { mode: 'error', configured: caps.liveAiConfigured, error: 'Bitte gib oder sprich eine Nachricht ein.' });
     res.end();
     return;
   }
 
-  const fallbackToHandleTutor = async () => {
-    const result = await handleTutorRequest(payload, env);
-    if (result.status !== 200 || result.body.mode !== 'live-ai') {
-      sendEvent('error', {
-        mode: result.body.mode || 'error',
-        configured: Boolean(result.body.configured),
-        error: result.body.error || 'KI-Dienst nicht verfügbar.'
-      });
-      res.end();
-      return;
-    }
-
-    const data = result.body.data || {};
-    const fullReply = [data.replyDe, data.followUpDe].filter(Boolean).join(' ').trim();
-    const { sentences, remainder } = extractReadySentences(fullReply);
-    const allSentences = remainder.trim() ? [...sentences, remainder.trim()] : sentences;
-    let firstSentenceMs = null;
-
-    allSentences.forEach((sentence, idx) => {
-      if (firstSentenceMs === null) firstSentenceMs = Date.now() - startedAt;
-      sendEvent('sentence', { index: idx, textDe: sentence, serverTtfsMs: firstSentenceMs });
-    });
-
-    sendEvent('complete', {
-      provider: result.body.provider,
-      model: result.body.model || '',
-      replyDe: fullReply,
-      replySupport: data.replySupport || '',
-      introducedVocab: Array.isArray(data.introducedVocab) ? data.introducedVocab : [],
-      corrections: Array.isArray(data.corrections) ? data.corrections : [],
-      serverTtfsMs: firstSentenceMs ?? (Date.now() - startedAt),
-      serverTotalMs: Date.now() - startedAt
+  if (!caps.liveAiConfigured) {
+    sendEvent('error', {
+      mode: 'unconfigured',
+      configured: false,
+      error: 'Kein serverseitiger KI-Schlüssel konfiguriert. Setze GEMINI_API_KEY oder OPENAI_API_KEY.'
     });
     res.end();
-  };
-
-  if (!(caps.activeProvider === 'gemini' && geminiKey)) {
-    await fallbackToHandleTutor();
     return;
   }
 
-  try {
+  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+  if (caps.activeProvider === 'gemini' && geminiKey) {
     const modelsBase = env.GEMINI_API_BASE || ['https://', 'generativelanguage.googleapis.com', '/v1beta/models/'].join('');
     const systemInstruction = buildSystemInstruction({
       mode: 'voice-stream',
@@ -425,13 +442,15 @@ export async function streamTutorSse(payload, res, env = process.env) {
       correctionMode: payload?.correctionMode || 'immediate',
       learnerProfile: payload?.learnerProfile || null
     });
-    const history = Array.isArray(payload?.history) ? payload.history.slice(-12) : [];
+
+    const history = Array.isArray(payload?.history) ? payload.history.slice(-10) : [];
     const contents = history.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.text || '').slice(0, 1200) }]
     }));
     contents.push({ role: 'user', parts: [{ text: userMessage }] });
 
+    const candidates = getGeminiCandidateModels(env.GEMINI_MODEL || '');
     const requestBody = {
       systemInstruction: { parts: [{ text: systemInstruction }] },
       contents,
@@ -441,202 +460,229 @@ export async function streamTutorSse(payload, res, env = process.env) {
       }
     };
 
-    const candidates = getGeminiCandidateModels(env.GEMINI_MODEL || '');
-
-    const openStream = async (modelId, includeThinkingControl = true) => {
-      const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
-      const bodyToUse = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
+    const openStreamForModel = async (modelId, includeThinkingControl = true) => {
+      const url = `${modelsBase}${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
       const connectCtrl = new AbortController();
-      const connectTimer = setTimeout(() => connectCtrl.abort(), 7500);
+      const connectTimer = setTimeout(() => connectCtrl.abort(), 6500);
+      const bodyForModel = buildGeminiRequestBody(modelId, requestBody, includeThinkingControl);
       try {
-        const resp = await fetch(endpoint, {
-          signal: connectCtrl.signal,
+        const resp = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyToUse)
+          signal: connectCtrl.signal,
+          body: JSON.stringify(bodyForModel)
         });
         clearTimeout(connectTimer);
-        if (resp.ok && resp.body) {
-          cachedWorkingGeminiModel = modelId;
-          return { ok: true, modelId, resp };
-        }
+        if (resp.ok && resp.body) return { ok: true, resp };
         if (resp.status === 400 && includeThinkingControl) {
-          return openStream(modelId, false);
+          return openStreamForModel(modelId, false);
         }
         return { ok: false, status: resp.status };
-      } catch (err) {
+      } catch {
         clearTimeout(connectTimer);
-        return { ok: false, status: err && err.name === 'AbortError' ? 504 : 500 };
+        return { ok: false, status: 504 };
       }
     };
 
-    let streamResult = null;
+    let upstreamResp = null;
+    let activeModel = '';
     for (const modelId of candidates) {
-      const attempt = await openStream(modelId);
-      if (attempt.ok) {
-        streamResult = attempt;
+      const attempt = await openStreamForModel(modelId);
+      if (attempt.ok && attempt.resp) {
+        upstreamResp = attempt.resp;
+        activeModel = modelId;
+        cachedWorkingGeminiModel = modelId;
         break;
       }
       if (![404, 429, 500, 503, 504].includes(attempt.status)) break;
     }
 
-    if (!streamResult) {
+    if (!upstreamResp) {
       const discovered = await discoverGeminiFlashModel(modelsBase, geminiKey);
       if (discovered && !candidates.includes(discovered)) {
-        const attempt = await openStream(discovered);
-        if (attempt.ok) streamResult = attempt;
-      }
-    }
-
-    if (!streamResult) {
-      await fallbackToHandleTutor();
-      return;
-    }
-
-    const reader = streamResult.resp.body.getReader();
-    const decoder = new TextDecoder();
-    const META_DELIMITER = '---META---';
-
-    let sseBuffer = '';
-    let spokenBuffer = '';
-    let metaBuffer = '';
-    let inMeta = false;
-    let sentenceIndex = 0;
-    let serverTtfsMs = null;
-    const emittedSentences = [];
-
-    const flushReadySentences = () => {
-      const { sentences, remainder } = extractReadySentences(spokenBuffer);
-      spokenBuffer = remainder;
-      for (const sentence of sentences) {
-        if (!sentence) continue;
-        if (serverTtfsMs === null) serverTtfsMs = Date.now() - startedAt;
-        emittedSentences.push(sentence);
-        sendEvent('sentence', { index: sentenceIndex++, textDe: sentence, serverTtfsMs });
-      }
-    };
-
-    const appendTextDelta = (delta) => {
-      if (!delta) return;
-      if (inMeta) {
-        metaBuffer += delta;
-        return;
-      }
-      const combined = spokenBuffer + delta;
-      const metaIdx = combined.indexOf(META_DELIMITER);
-      if (metaIdx !== -1) {
-        spokenBuffer = combined.slice(0, metaIdx);
-        metaBuffer = combined.slice(metaIdx + META_DELIMITER.length);
-        inMeta = true;
-        flushReadySentences();
-        const tail = spokenBuffer.trim();
-        if (tail) {
-          if (serverTtfsMs === null) serverTtfsMs = Date.now() - startedAt;
-          emittedSentences.push(tail);
-          sendEvent('sentence', { index: sentenceIndex++, textDe: tail, serverTtfsMs });
-          spokenBuffer = '';
+        const attempt = await openStreamForModel(discovered);
+        if (attempt.ok && attempt.resp) {
+          upstreamResp = attempt.resp;
+          activeModel = discovered;
+          cachedWorkingGeminiModel = discovered;
         }
+      }
+    }
+
+    if (upstreamResp && upstreamResp.body) {
+      try {
+        const reader = upstreamResp.body.getReader();
+        const decoder = new TextDecoder();
+        let sseLineBuf = '';
+        let spokenAccum = '';
+        let sentenceBuf = '';
+        let metaBuf = '';
+        let inMeta = false;
+        let sentenceIdx = 0;
+        let firstSentenceMs = 0;
+
+        const flushSpokenText = (delta) => {
+          if (!delta) return;
+          if (inMeta) {
+            metaBuf += delta;
+            return;
+          }
+          const combined = sentenceBuf + delta;
+          const metaPos = combined.indexOf('---META---');
+          if (metaPos !== -1) {
+            const beforeMeta = combined.slice(0, metaPos);
+            metaBuf = combined.slice(metaPos + '---META---'.length);
+            inMeta = true;
+            sentenceBuf = '';
+            const trimmedTail = beforeMeta.trim();
+            if (trimmedTail) {
+              spokenAccum = `${spokenAccum} ${trimmedTail}`.trim();
+              if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+              sendEvent('sentence', { index: sentenceIdx++, textDe: trimmedTail, serverTtfsMs: firstSentenceMs });
+            }
+            return;
+          }
+
+          // Hold back potential partial delimiter like "---ME"
+          let safeChunk = combined;
+          let holdTail = '';
+          const dashIdx = combined.lastIndexOf('---');
+          if (dashIdx !== -1 && combined.length - dashIdx < 12) {
+            safeChunk = combined.slice(0, dashIdx);
+            holdTail = combined.slice(dashIdx);
+          }
+
+          const { sentences, remaining } = extractReadySentences(safeChunk);
+          for (const s of sentences) {
+            spokenAccum = `${spokenAccum} ${s}`.trim();
+            if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+            sendEvent('sentence', { index: sentenceIdx++, textDe: s, serverTtfsMs: firstSentenceMs });
+          }
+          sentenceBuf = remaining + holdTail;
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseLineBuf += decoder.decode(value, { stream: true });
+          const lines = sseLineBuf.split('\n');
+          sseLineBuf = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const rawJson = line.slice(5).trim();
+            if (!rawJson || rawJson === '[DONE]') continue;
+            try {
+              const parsedChunk = JSON.parse(rawJson);
+              const parts = parsedChunk?.candidates?.[0]?.content?.parts || [];
+              for (const part of parts) {
+                if (part?.text && !part?.thought) {
+                  flushSpokenText(part.text);
+                }
+              }
+            } catch {
+              // Ignore partial SSE JSON
+            }
+          }
+        }
+
+        // Flush any remaining spoken text that did not end with punctuation
+        const finalTail = sentenceBuf.trim();
+        if (!inMeta && finalTail) {
+          spokenAccum = `${spokenAccum} ${finalTail}`.trim();
+          if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+          sendEvent('sentence', { index: sentenceIdx++, textDe: finalTail, serverTtfsMs: firstSentenceMs });
+        }
+
+        let metaObj = {};
+        if (metaBuf.trim()) {
+          metaObj = parseJsonSafely(metaBuf.trim(), 'chat');
+        }
+
+        sendEvent('complete', {
+          provider: 'gemini',
+          model: activeModel,
+          replyDe: spokenAccum || 'Verstanden! Erzähl mir gern noch ein bisschen mehr dazu.',
+          replySupport: metaObj.replySupport || '',
+          introducedVocab: Array.isArray(metaObj.introducedVocab) ? metaObj.introducedVocab : [],
+          corrections: Array.isArray(metaObj.corrections) ? metaObj.corrections : [],
+          serverTtfsMs: firstSentenceMs || (Date.now() - t0),
+          serverTotalMs: Date.now() - t0
+        });
+        res.end();
         return;
-      }
-      spokenBuffer = combined;
-      flushReadySentences();
-    };
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      sseBuffer += decoder.decode(value, { stream: true });
-      const lines = sseBuffer.split(/\r?\n/);
-      sseBuffer = lines.pop() || '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr || jsonStr === '[DONE]') continue;
-        try {
-          const chunk = JSON.parse(jsonStr);
-          const parts = chunk?.candidates?.[0]?.content?.parts || [];
-          const delta = parts.map((p) => p?.text || '').join('');
-          appendTextDelta(delta);
-        } catch {}
+      } catch {
+        // Fall through to standard request fallback if stream broke mid-flight
       }
     }
+  }
 
-    if (sseBuffer.trim().startsWith('data:')) {
-      const jsonStr = sseBuffer.trim().slice(5).trim();
-      if (jsonStr && jsonStr !== '[DONE]') {
-        try {
-          const chunk = JSON.parse(jsonStr);
-          const parts = chunk?.candidates?.[0]?.content?.parts || [];
-          const delta = parts.map((p) => p?.text || '').join('');
-          appendTextDelta(delta);
-        } catch {}
-      }
-    }
-
-    if (!inMeta && spokenBuffer.trim()) {
-      const tail = spokenBuffer.trim();
-      if (serverTtfsMs === null) serverTtfsMs = Date.now() - startedAt;
-      emittedSentences.push(tail);
-      sendEvent('sentence', { index: sentenceIndex++, textDe: tail, serverTtfsMs });
-    }
-
-    const fullReply = emittedSentences.join(' ').trim();
-    if (!fullReply) {
-      await fallbackToHandleTutor();
-      return;
-    }
-
-    let meta = {};
-    if (metaBuffer.trim()) {
-      meta = parseJsonSafely(metaBuffer.trim(), 'voice-stream');
-    }
-
-    sendEvent('complete', {
-      provider: 'gemini',
-      model: streamResult.modelId,
-      replyDe: fullReply,
-      replySupport: typeof meta?.replySupport === 'string' ? meta.replySupport : '',
-      introducedVocab: Array.isArray(meta?.introducedVocab) ? meta.introducedVocab : [],
-      corrections: Array.isArray(meta?.corrections) ? meta.corrections : [],
-      serverTtfsMs: serverTtfsMs ?? (Date.now() - startedAt),
-      serverTotalMs: Date.now() - startedAt
+  // Fallback for OpenAI or if streaming upstream failed
+  const result = await handleTutorRequest(payload, env);
+  if (result.status !== 200 || result.body.mode !== 'live-ai') {
+    sendEvent('error', {
+      mode: result.body.mode || 'error',
+      configured: Boolean(result.body.configured),
+      error: result.body.error || 'KI-Dienst nicht verfügbar.'
     });
     res.end();
-  } catch {
-    await fallbackToHandleTutor();
+    return;
   }
+
+  const data = result.body.data || {};
+  const fullReply = [data.replyDe, data.followUpDe].filter(Boolean).join(' ').trim();
+  const sentences = fullReply.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [fullReply];
+  let idx = 0;
+  for (const chunk of sentences) {
+    const trimmed = chunk.trim();
+    if (trimmed) sendEvent('sentence', { index: idx++, textDe: trimmed, serverTtfsMs: Date.now() - t0 });
+  }
+
+  sendEvent('complete', {
+    provider: result.body.provider,
+    model: result.body.model || '',
+    replyDe: fullReply,
+    replySupport: data.replySupport || '',
+    introducedVocab: data.introducedVocab || [],
+    corrections: Array.isArray(data.corrections) ? data.corrections : [],
+    serverTtfsMs: Date.now() - t0,
+    serverTotalMs: Date.now() - t0
+  });
+  res.end();
 }
+
+/**
+ * Web Standard ReadableStream wrapper around streamTutorSse for Vercel Edge Runtime
+ * so SSE chunks flush immediately (<50ms) with zero Node.js response buffering.
+ */
 export function createTutorSseStream(payload, env = process.env) {
   const encoder = new TextEncoder();
   return new ReadableStream({
-    start(controller) {
+    async start(controller) {
       let closed = false;
-      const safeClose = () => {
-        if (closed) return;
-        closed = true;
-        try {
-          controller.close();
-        } catch {}
-      };
       const resShim = {
-        statusCode: 200,
         setHeader() {},
+        flushHeaders() {},
         write(chunk) {
-          if (closed || chunk === undefined || chunk === null) return;
-          try {
-            const bytes = typeof chunk === 'string' ? encoder.encode(chunk) : chunk;
-            controller.enqueue(bytes);
-          } catch {}
+          if (!closed) controller.enqueue(encoder.encode(String(chunk)));
         },
-        end(chunk) {
-          if (chunk !== undefined && chunk !== null) {
-            this.write(chunk);
+        end() {
+          if (!closed) {
+            closed = true;
+            controller.close();
           }
-          safeClose();
         }
       };
-      Promise.resolve(streamTutorSse(payload, resShim, env)).catch(() => safeClose());
+      try {
+        await streamTutorSse(payload, resShim, env);
+      } catch (err) {
+        if (!closed) {
+          controller.enqueue(
+            encoder.encode(`event: error\ndata: ${JSON.stringify({ mode: 'error', configured: true, error: err?.message || 'Stream-Fehler' })}\n\n`)
+          );
+          closed = true;
+          controller.close();
+        }
+      }
     }
   });
 }

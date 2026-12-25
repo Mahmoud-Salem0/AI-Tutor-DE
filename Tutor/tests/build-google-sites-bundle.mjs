@@ -25,6 +25,7 @@ async function buildBundle() {
     'public/js/engine/speech.js',
     'public/js/engine/live-voice.js',
     'public/js/engine/linguistics.js',
+    'public/js/engine/v2-client.js',
     'public/js/app.js'
   ];
 

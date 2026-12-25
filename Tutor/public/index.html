@@ -62,9 +62,17 @@
           <span class="nav-icon" aria-hidden="true">⚙️</span>
           <span>Profil &amp; Einstellungen</span>
         </button>
+        <button type="button" class="nav-item hidden" id="nav-admin-btn" data-view="admin">
+          <span class="nav-icon" aria-hidden="true">🛡️</span>
+          <span>Admin-Dashboard</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
+        <div id="sidebar-user-chip" class="user-chip hidden" aria-label="Angemeldeter Benutzer"></div>
+        <button type="button" id="btn-logout" class="btn btn-sm btn-outline hidden" style="width:100%;">
+          🚪 Abmelden
+        </button>
         <button type="button" id="btn-install-pwa" class="btn btn-sm btn-accent hidden" style="width:100%;">
           📲 Als App installieren
         </button>
@@ -142,6 +150,10 @@
     <button type="button" class="mnav-item" data-view="translator"><span aria-hidden="true">🌐</span><small>Hilfe</small></button>
     <button type="button" class="mnav-item" data-view="assessment"><span aria-hidden="true">🎯</span><small>Tests</small></button>
   </nav>
+
+  <!-- AI Deutsch Tutor 2.0 Auth Gate & Report Modal -->
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-label="Anmeldung"></div>
+  <div id="v2-modal-root" class="hidden"></div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

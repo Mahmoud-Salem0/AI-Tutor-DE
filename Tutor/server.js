@@ -2,15 +2,18 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkRateLimit, getBackendCapabilities, handleTutorRequest, streamTutorSse } from './api/tutor-core.js';
+import { checkRateLimit, getBackendCapabilities, handleTutorRequest, streamTutorSse } from './lib/tutor-core.js';
 import { handleLiveKitTokenRequest } from './api/livekit-token.js';
 import { handleRealtimeSessionRequest } from './api/realtime-session.js';
+import { handleTtsRequest } from './api/tts.js';
+import { handleV2ApiRequest } from './lib/v2-router.js';
+import { authenticateRequest } from './lib/auth.js';
+import { buildContinuityContext, getUserMemory } from './lib/memory-engine.js';
+import { ensureStorageInitialized, readUserRecord, writeUserRecord } from './lib/storage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
-const PROFILE_FILE = path.join(DATA_DIR, 'learner-profile.json');
 const PORT = Number(process.env.PORT || 3000);
 
 const MIME_TYPES = {
@@ -44,7 +47,7 @@ function readJsonBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 200_000) {
+      if (raw.length > 512_000) {
         reject(new Error('Payload too large'));
         req.destroy();
       }
@@ -60,12 +63,62 @@ function readJsonBody(req) {
   });
 }
 
+function isV2ApiPath(pathname) {
+  return (
+    pathname.startsWith('/api/auth/') ||
+    pathname === '/api/memory' ||
+    pathname.startsWith('/api/memory/') ||
+    pathname.startsWith('/api/sessions/') ||
+    pathname === '/api/reports' ||
+    pathname.startsWith('/api/reports/') ||
+    pathname === '/api/feedback' ||
+    pathname === '/api/tutor-routed' ||
+    pathname.startsWith('/api/users/') ||
+    pathname.startsWith('/api/admin/')
+  );
+}
+
+async function enrichLearnerProfileFromSession(req, body) {
+  try {
+    const auth = await authenticateRequest(req, process.env);
+    if (!auth?.user) return body;
+    const memory = await getUserMemory(auth.user.id, auth.user);
+    const continuity = buildContinuityContext(memory, auth.user);
+    const lp = { ...(body.learnerProfile || {}) };
+    if (!lp.continuityContext) lp.continuityContext = continuity.promptBlock;
+    if (!lp.level && auth.user.cefrLevel) lp.level = auth.user.cefrLevel;
+    return { ...body, learnerProfile: lp };
+  } catch {
+    return body;
+  }
+}
+
 export function createServer() {
+  ensureStorageInitialized().catch(() => {});
+
   return http.createServer(async (req, res) => {
     setSecurityHeaders(res);
     const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
     const pathname = reqUrl.pathname;
     const ip = req.socket?.remoteAddress || 'local';
+
+    // 0. AI Deutsch Tutor 2.0 API routes (Auth, Memory, Reports, Feedback, Multi-LLM, Admin)
+    if (isV2ApiPath(pathname)) {
+      if (!checkRateLimit(`${ip}:v2`)) {
+        res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' }));
+        return;
+      }
+      try {
+        const body = req.method === 'GET' || req.method === 'HEAD' ? {} : await readJsonBody(req);
+        const handled = await handleV2ApiRequest(req, res, pathname, body, process.env);
+        if (handled) return;
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message || 'Bad request' }));
+        return;
+      }
+    }
 
     // 1. /api/tutor (GET capabilities / POST structured AI tutor & translator)
     if (pathname === '/api/tutor') {
@@ -73,7 +126,7 @@ export function createServer() {
       res.setHeader('Cache-Control', 'no-store');
       if (req.method === 'GET') {
         res.writeHead(200);
-        res.end(JSON.stringify({ status: 'ok', ...getBackendCapabilities(process.env) }));
+        res.end(JSON.stringify({ status: 'ok', v2Enabled: true, ...getBackendCapabilities(process.env) }));
         return;
       }
       if (req.method !== 'POST') {
@@ -87,7 +140,8 @@ export function createServer() {
         return;
       }
       try {
-        const body = await readJsonBody(req);
+        const rawBody = await readJsonBody(req);
+        const body = await enrichLearnerProfileFromSession(req, rawBody);
         const result = await handleTutorRequest(body, process.env);
         res.writeHead(result.status);
         res.end(JSON.stringify(result.body));
@@ -111,8 +165,28 @@ export function createServer() {
         return;
       }
       try {
-        const body = await readJsonBody(req);
+        const rawBody = await readJsonBody(req);
+        const body = await enrichLearnerProfileFromSession(req, rawBody);
         await streamTutorSse(body, res, process.env);
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message || 'Bad request' }));
+      }
+      return;
+    }
+
+    // 2b. /api/tts (POST natural female German neural TTS)
+    if (pathname === '/api/tts') {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Method not allowed' }));
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const out = await handleTtsRequest(body, process.env);
+        res.writeHead(out.status, { 'Content-Type': out.contentType, 'Cache-Control': 'no-store' });
+        res.end(out.body);
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err.message || 'Bad request' }));
@@ -162,28 +236,38 @@ export function createServer() {
       return;
     }
 
-    // 5. /api/profile (GET/POST optional server-side persistent learning profile)
+    // 5. /api/profile (GET/POST strictly isolated per authenticated user)
     if (pathname === '/api/profile') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      if (req.method === 'GET') {
-        try {
-          const raw = await fs.readFile(PROFILE_FILE, 'utf8');
+      const auth = await authenticateRequest(req, process.env);
+      if (!auth?.user) {
+        if (req.method === 'GET') {
           res.writeHead(200);
-          res.end(raw);
-        } catch {
-          res.writeHead(200);
-          res.end(JSON.stringify({ persisted: false }));
+          res.end(JSON.stringify({ persisted: false, authenticated: false }));
+          return;
         }
+        res.writeHead(401);
+        res.end(JSON.stringify({ error: 'Authentication required' }));
+        return;
+      }
+      if (req.method === 'GET') {
+        const saved = await readUserRecord(auth.user.id, 'profile', 'app-state.json', null);
+        res.writeHead(200);
+        res.end(JSON.stringify(saved || { persisted: false, authenticated: true }));
         return;
       }
       if (req.method === 'POST') {
         try {
           const body = await readJsonBody(req);
-          await fs.mkdir(DATA_DIR, { recursive: true });
-          await fs.writeFile(PROFILE_FILE, JSON.stringify({ persisted: true, updatedAt: new Date().toISOString(), profile: body }, null, 2), 'utf8');
+          await writeUserRecord(auth.user.id, 'profile', 'app-state.json', {
+            persisted: true,
+            userId: auth.user.id,
+            updatedAt: new Date().toISOString(),
+            profile: body
+          });
           res.writeHead(200);
-          res.end(JSON.stringify({ status: 'saved' }));
+          res.end(JSON.stringify({ status: 'saved', userId: auth.user.id }));
         } catch (err) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: err.message }));
@@ -220,6 +304,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const server = createServer();
   server.listen(PORT, () => {
     const caps = getBackendCapabilities(process.env);
-    console.log(`DeutschMeister AI Tutor listening on port ${PORT}`, caps);
+    console.log(`DeutschMeister AI 2.0 listening on port ${PORT}`, caps);
   });
 }

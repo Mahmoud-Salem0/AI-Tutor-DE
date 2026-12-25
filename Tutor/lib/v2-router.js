@@ -1,0 +1,580 @@
+/**
+ * DeutschMeister AI 2.0 — Unified API Router for Auth, Memory, Session Reports,
+ * Learning-From-Mistakes Feedback, Multi-LLM Routing & Administrator Dashboard
+ *
+ * Used directly by server.js (local Node.js) and api/v2.js (Vercel Serverless).
+ * Enforces strict per-user isolation and role-based access control (RBAC).
+ */
+import {
+  authenticateRequest,
+  buildSessionCookieHeader,
+  createSessionForUser,
+  createUserRecord,
+  getAuthStatus,
+  loginUser,
+  logoutSession,
+  requestPasswordReset,
+  resetPasswordWithToken,
+  sanitizeUser,
+  setupInitialAdmin,
+  updateUserByAdminOrSelf
+} from './auth.js';
+import {
+  createUserBackup,
+  ensureStorageInitialized,
+  getAllUsers,
+  getImprovements,
+  getPolicies,
+  getStoragePaths,
+  listUserRecords,
+  logErrorEvent,
+  logSystemEvent,
+  readRecentJsonl,
+  updateImprovementStatus,
+  updatePolicies
+} from './storage.js';
+import {
+  buildContinuityContext,
+  deleteUserMemory,
+  getUserMemory,
+  patchUserMemory
+} from './memory-engine.js';
+import { completeAndEvaluateSession, recordUserFeedback } from './session-report.js';
+import {
+  getProviderRegistry,
+  routeCompletion,
+  testProviderConnection,
+  updateProviderConfig
+} from './llm-router.js';
+import { buildSystemInstruction, parseJsonSafely } from './tutor-core.js';
+
+function sendJson(res, status, body, extraHeaders = {}) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  };
+  if (typeof res.writeHead === 'function') {
+    res.writeHead(status, headers);
+    res.end(JSON.stringify(body));
+  } else {
+    for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+    res.status(status).json(body);
+  }
+}
+
+function isHttpsRequest(req) {
+  return Boolean(
+    req.socket?.encrypted ||
+      String(req.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https'
+  );
+}
+
+/**
+ * Handles all /api/auth/*, /api/memory*, /api/sessions/*, /api/reports*,
+ * /api/feedback*, /api/providers/*, and /api/admin/* endpoints.
+ * Returns true if the pathname was handled, false otherwise.
+ */
+export async function handleV2ApiRequest(req, res, pathname, body = {}, env = process.env) {
+  await ensureStorageInitialized();
+  const method = String(req.method || 'GET').toUpperCase();
+  const secureCookie = isHttpsRequest(req);
+
+  try {
+    /* ======================================================================
+       1. AUTHENTICATION & PROVISIONING (/api/auth/*)
+       ====================================================================== */
+    if (pathname === '/api/auth/status' && method === 'GET') {
+      const status = await getAuthStatus();
+      const auth = await authenticateRequest(req, env);
+      sendJson(res, 200, {
+        ...status,
+        authenticated: Boolean(auth?.user),
+        user: auth?.user ? sanitizeUser(auth.user) : null
+      });
+      return true;
+    }
+
+    if (pathname === '/api/auth/setup-admin' && method === 'POST') {
+      const out = await setupInitialAdmin(body, env);
+      if (out.error) {
+        sendJson(res, out.status, { error: out.error });
+        return true;
+      }
+      const token = await createSessionForUser(
+        out.user.id,
+        { userAgent: req.headers?.['user-agent'], ipAddress: req.socket?.remoteAddress },
+        env
+      );
+      sendJson(
+        res,
+        201,
+        { user: out.user, message: 'Administrator-Konto eingerichtet.' },
+        { 'Set-Cookie': buildSessionCookieHeader(token, { secure: secureCookie }) }
+      );
+      return true;
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const out = await loginUser(
+        {
+          identifier: body.identifier || body.email || body.username,
+          password: body.password,
+          userAgent: req.headers?.['user-agent'],
+          ipAddress: req.socket?.remoteAddress
+        },
+        env
+      );
+      if (out.error) {
+        sendJson(res, out.status, { error: out.error });
+        return true;
+      }
+      const memory = await getUserMemory(out.user.id, out.user);
+      const continuity = buildContinuityContext(memory, out.user);
+      sendJson(
+        res,
+        200,
+        { user: out.user, continuity },
+        { 'Set-Cookie': buildSessionCookieHeader(out.token, { secure: secureCookie }) }
+      );
+      return true;
+    }
+
+    if (pathname === '/api/auth/register' && method === 'POST') {
+      const policies = await getPolicies();
+      if (policies.registrationMode !== 'open') {
+        sendJson(res, 403, {
+          error: 'Selbstregistrierung ist deaktiviert. Bitte wende dich an den Administrator zur Kontoerstellung.'
+        });
+        return true;
+      }
+      const out = await createUserRecord({
+        email: body.email,
+        username: body.username || body.name,
+        preferredName: body.preferredName || body.name || '',
+        password: body.password,
+        role: 'learner',
+        cefrLevel: body.cefrLevel || 'B1',
+        helpLang: body.helpLang || 'de'
+      });
+      if (out.error) {
+        sendJson(res, out.status, { error: out.error });
+        return true;
+      }
+      const token = await createSessionForUser(
+        out.user.id,
+        { userAgent: req.headers?.['user-agent'], ipAddress: req.socket?.remoteAddress },
+        env
+      );
+      sendJson(
+        res,
+        201,
+        { user: out.user },
+        { 'Set-Cookie': buildSessionCookieHeader(token, { secure: secureCookie }) }
+      );
+      return true;
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      await logoutSession(req);
+      sendJson(
+        res,
+        200,
+        { ok: true },
+        { 'Set-Cookie': buildSessionCookieHeader('', { secure: secureCookie, clear: true }) }
+      );
+      return true;
+    }
+
+    if (pathname === '/api/auth/request-reset' && method === 'POST') {
+      const out = await requestPasswordReset(body.email);
+      sendJson(res, out.status, out);
+      return true;
+    }
+
+    if (pathname === '/api/auth/reset-password' && method === 'POST') {
+      const out = await resetPasswordWithToken(body);
+      sendJson(res, out.status, out);
+      return true;
+    }
+
+    if (pathname === '/api/auth/me' && method === 'GET') {
+      const auth = await authenticateRequest(req, env);
+      const status = await getAuthStatus();
+      if (!auth) {
+        sendJson(res, 200, { authenticated: false, ...status });
+        return true;
+      }
+      const memory = await getUserMemory(auth.user.id, auth.user);
+      const continuity = buildContinuityContext(memory, auth.user);
+      const reports = await listUserRecords(auth.user.id, 'sessionReports', 20);
+      sendJson(res, 200, {
+        authenticated: true,
+        ...status,
+        user: auth.user,
+        memory,
+        continuity,
+        reports
+      });
+      return true;
+    }
+
+    /* ======================================================================
+       PROTECTED USER ENDPOINTS (Strict per-user isolation via auth.user.id)
+       ====================================================================== */
+    const isProtectedUserRoute =
+      pathname === '/api/auth/profile' ||
+      pathname === '/api/memory' ||
+      pathname === '/api/memory/export' ||
+      pathname === '/api/sessions/complete' ||
+      pathname === '/api/reports' ||
+      pathname === '/api/feedback' ||
+      pathname === '/api/tutor-routed' ||
+      pathname.startsWith('/api/users/');
+
+    if (isProtectedUserRoute) {
+      const auth = await authenticateRequest(req, env);
+      if (!auth) {
+        sendJson(res, 401, { error: 'Anmeldung erforderlich.' });
+        return true;
+      }
+
+      // Cross-user isolation guard on /api/users/:id/*
+      if (pathname.startsWith('/api/users/')) {
+        const targetId = pathname.split('/')[3] || '';
+        if (targetId !== auth.user.id && auth.user.role !== 'admin') {
+          await logSystemEvent({
+            actorUserId: auth.user.id,
+            action: 'cross_user_access_blocked',
+            targetId
+          });
+          sendJson(res, 403, { error: 'Zugriff verweigert: Fremde Benutzerdaten sind streng isoliert.' });
+          return true;
+        }
+        const memory = await getUserMemory(targetId);
+        const reports = await listUserRecords(targetId, 'sessionReports', 20);
+        sendJson(res, 200, { userId: targetId, memory, reports });
+        return true;
+      }
+
+      if (pathname === '/api/auth/profile' && method === 'PATCH') {
+        const out = await updateUserByAdminOrSelf({
+          targetUserId: auth.user.id,
+          patch: body,
+          actorUser: auth.user
+        });
+        sendJson(res, out.status, out);
+        return true;
+      }
+
+      if (pathname === '/api/memory') {
+        if (method === 'GET') {
+          const memory = await getUserMemory(auth.user.id, auth.user);
+          const continuity = buildContinuityContext(memory, auth.user);
+          sendJson(res, 200, { memory, continuity });
+          return true;
+        }
+        if (method === 'PATCH') {
+          const memory = await patchUserMemory(auth.user.id, body, auth.user.id);
+          const continuity = buildContinuityContext(memory, auth.user);
+          sendJson(res, 200, { memory, continuity });
+          return true;
+        }
+        if (method === 'DELETE') {
+          const memory = await deleteUserMemory(auth.user.id, auth.user.id, auth.user);
+          const continuity = buildContinuityContext(memory, auth.user);
+          sendJson(res, 200, { memory, continuity, message: 'Persönliches Gedächtnis zurückgesetzt.' });
+          return true;
+        }
+      }
+
+      if (pathname === '/api/memory/export' && method === 'GET') {
+        const backup = await createUserBackup(auth.user.id);
+        sendJson(res, 200, backup.snapshot);
+        return true;
+      }
+
+      if (pathname === '/api/sessions/complete' && method === 'POST') {
+        const result = await completeAndEvaluateSession({
+          userId: auth.user.id,
+          user: auth.user,
+          scenario: body.scenario || 'Freies Gespräch',
+          cefrLevel: body.cefrLevel || auth.user.cefrLevel || 'B1',
+          durationSec: body.durationSec || 0,
+          providerUsed: body.providerUsed || 'gemini',
+          modelUsed: body.modelUsed || 'gemini-3.5-flash-lite',
+          transcript: Array.isArray(body.transcript) ? body.transcript : Array.isArray(body.messages) ? body.messages : [],
+          clientCorrections: Array.isArray(body.clientCorrections) ? body.clientCorrections : Array.isArray(body.corrections) ? body.corrections : []
+        });
+        const continuity = buildContinuityContext(result.memory, auth.user);
+        sendJson(res, 200, { ...result, continuity });
+        return true;
+      }
+
+      if (pathname === '/api/reports' && method === 'GET') {
+        const reports = await listUserRecords(auth.user.id, 'sessionReports', 30);
+        const memory = await getUserMemory(auth.user.id, auth.user);
+        sendJson(res, 200, {
+          reports,
+          skillSnapshots: memory.progressAndAchievements?.skillSnapshots || [],
+          weaknesses: memory.grammarWeaknesses || {},
+          vocabularyCount: (memory.vocabularyLearned || []).length
+        });
+        return true;
+      }
+
+      if (pathname === '/api/feedback' && method === 'POST') {
+        const entry = await recordUserFeedback({
+          userId: auth.user.id,
+          sessionId: body.sessionId || null,
+          targetType: body.targetType || 'tutor_reply',
+          rating: body.rating,
+          comment: body.comment || '',
+          contextSnippet: body.contextSnippet || ''
+        });
+        sendJson(res, 201, { feedback: entry });
+        return true;
+      }
+
+      if (pathname === '/api/tutor-routed' && method === 'POST') {
+        const memory = await getUserMemory(auth.user.id, auth.user);
+        const continuity = buildContinuityContext(memory, auth.user);
+        const systemPrompt = buildSystemInstruction({
+          mode: body.mode || 'chat',
+          level: body.level || auth.user.cefrLevel || 'B1',
+          helpLang: body.helpLang || auth.user.helpLang || 'de',
+          scenario: body.scenario || 'Freies Gespräch',
+          correctionMode: body.correctionMode || 'immediate',
+          learnerProfile: {
+            weaknesses: continuity.topWeaknesses,
+            continuityContext: continuity.promptContextBlock
+          }
+        });
+        const messages = [
+          ...(Array.isArray(body.history) ? body.history.slice(-12) : []).map((m) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: String(m.text || m.textDe || '')
+          })),
+          { role: 'user', content: String(body.message || '') }
+        ];
+        const routed = await routeCompletion(
+          {
+            taskType: body.taskType || 'live_voice',
+            systemPrompt,
+            messages,
+            maxTokens: 600,
+            temperature: 0.65
+          },
+          { env }
+        );
+        if (!routed.ok) {
+          sendJson(res, routed.status, { mode: 'error', error: routed.error, attempts: routed.attempts });
+          return true;
+        }
+        sendJson(res, 200, {
+          mode: 'live-ai',
+          provider: routed.providerId,
+          providerName: routed.providerName,
+          model: routed.model,
+          latencyMs: routed.latencyMs,
+          fallbackUsed: routed.fallbackUsed,
+          data: parseJsonSafely(routed.text, body.mode || 'chat')
+        });
+        return true;
+      }
+    }
+
+    /* ======================================================================
+       ADMINISTRATOR DASHBOARD ENDPOINTS (/api/admin/* — Admin Role Only)
+       ====================================================================== */
+    if (pathname.startsWith('/api/admin/')) {
+      const auth = await authenticateRequest(req, env);
+      if (!auth) {
+        sendJson(res, 401, { error: 'Anmeldung erforderlich.' });
+        return true;
+      }
+      if (auth.user.role !== 'admin') {
+        await logSystemEvent({ actorUserId: auth.user.id, action: 'admin_route_denied', targetId: pathname });
+        sendJson(res, 403, { error: 'Nur für Administratoren zugänglich.' });
+        return true;
+      }
+
+      if (pathname === '/api/admin/overview' && method === 'GET') {
+        const users = (await getAllUsers()).map(sanitizeUser);
+        const enrichedUsers = await Promise.all(
+          users.map(async (u) => {
+            const mem = await getUserMemory(u.id, u);
+            const reps = await listUserRecords(u.id, 'sessionReports', 5);
+            return {
+              ...u,
+              sessionsCompleted: mem.progressAndAchievements?.sessionsCompleted || 0,
+              lastEstimatedCefr: mem.progressAndAchievements?.lastEstimatedCefr || u.cefrLevel,
+              weaknessCount: Object.keys(mem.grammarWeaknesses || {}).length,
+              vocabularyCount: (mem.vocabularyLearned || []).length,
+              latestScore: reps[0]?.overallScore ?? null
+            };
+          })
+        );
+        const providers = await getProviderRegistry(env);
+        const paths = getStoragePaths();
+        const [errors, auditLogs, improvements, policies] = await Promise.all([
+          readRecentJsonl(paths.errorLogs, 40),
+          readRecentJsonl(paths.systemLogs, 40),
+          getImprovements(),
+          getPolicies()
+        ]);
+        sendJson(res, 200, {
+          users: enrichedUsers,
+          providers,
+          errors,
+          auditLogs,
+          improvements,
+          policies
+        });
+        return true;
+      }
+
+      if (pathname === '/api/admin/users' && method === 'GET') {
+        const users = (await getAllUsers()).map(sanitizeUser);
+        sendJson(res, 200, { users });
+        return true;
+      }
+
+      if (pathname === '/api/admin/users' && method === 'POST') {
+        const out = await createUserRecord({
+          email: body.email,
+          username: body.username || body.name,
+          preferredName: body.preferredName || body.name || '',
+          password: body.password,
+          role: body.role === 'admin' ? 'admin' : 'learner',
+          cefrLevel: body.cefrLevel || 'B1',
+          helpLang: body.helpLang || 'de',
+          learningGoal: body.learningGoal || '',
+          actorUserId: auth.user.id
+        });
+        sendJson(res, out.status, out);
+        return true;
+      }
+
+      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup)?$/);
+      if (userMatch) {
+        const targetId = userMatch[1];
+        if ((userMatch[2] === '/inspect' || !userMatch[2]) && method === 'GET') {
+          const users = await getAllUsers();
+          const target = users.find((u) => u.id === targetId);
+          if (!target) {
+            sendJson(res, 404, { error: 'Benutzer nicht gefunden.' });
+            return true;
+          }
+          const memory = await getUserMemory(targetId, target);
+          const reports = await listUserRecords(targetId, 'sessionReports', 20);
+          sendJson(res, 200, { user: sanitizeUser(target), memory, reports });
+          return true;
+        }
+        if (userMatch[2] === '/backup' && method === 'POST') {
+          const b = await createUserBackup(targetId);
+          await logSystemEvent({
+            actorUserId: auth.user.id,
+            action: 'backup_created',
+            targetId,
+            metadata: { backupId: b.backupId, filename: b.filename }
+          });
+          sendJson(res, 201, { ok: true, backup: b });
+          return true;
+        }
+        if (!userMatch[2] && method === 'PATCH') {
+          const out = await updateUserByAdminOrSelf({
+            targetUserId: targetId,
+            patch: body,
+            actorUser: auth.user
+          });
+          sendJson(res, out.status, out);
+          return true;
+        }
+      }
+
+      if (pathname === '/api/admin/providers' && method === 'GET') {
+        const providers = await getProviderRegistry(env);
+        sendJson(res, 200, { providers });
+        return true;
+      }
+
+      const provMatch = pathname.match(/^\/api\/admin\/providers\/([^/]+)(\/test)?$/);
+      if (provMatch) {
+        const providerId = provMatch[1];
+        if (provMatch[2] === '/test' && method === 'POST') {
+          const resTest = await testProviderConnection(providerId, env);
+          sendJson(res, 200, resTest);
+          return true;
+        }
+        if (!provMatch[2] && method === 'PATCH') {
+          const updated = await updateProviderConfig(providerId, body, env);
+          if (!updated) {
+            sendJson(res, 404, { error: 'Anbieter nicht gefunden.' });
+            return true;
+          }
+          await logSystemEvent({
+            actorUserId: auth.user.id,
+            action: 'provider_config_updated',
+            targetId: providerId,
+            metadata: { enabled: updated.enabled, priority: updated.priority, model: updated.model }
+          });
+          sendJson(res, 200, { provider: updated });
+          return true;
+        }
+      }
+
+      if (pathname === '/api/admin/improvements' && method === 'GET') {
+        const improvements = await getImprovements();
+        sendJson(res, 200, { improvements });
+        return true;
+      }
+
+      const impMatch = pathname.match(/^\/api\/admin\/improvements\/([^/]+)$/);
+      if (impMatch && method === 'PATCH') {
+        const updated = await updateImprovementStatus(impMatch[1], body.status || 'approved', auth.user.id);
+        if (!updated) {
+          sendJson(res, 404, { error: 'Verbesserungseintrag nicht gefunden.' });
+          return true;
+        }
+        sendJson(res, 200, { improvement: updated });
+        return true;
+      }
+
+      if (pathname === '/api/admin/policies' && method === 'GET') {
+        const policies = await getPolicies();
+        sendJson(res, 200, { policies });
+        return true;
+      }
+
+      if (pathname === '/api/admin/policies' && method === 'PATCH') {
+        const policies = await updatePolicies(body);
+        sendJson(res, 200, { policies });
+        return true;
+      }
+
+      if (pathname === '/api/admin/backup' && method === 'POST') {
+        const users = await getAllUsers();
+        const targets = body.userId ? users.filter((u) => u.id === body.userId) : users;
+        const created = [];
+        for (const u of targets) {
+          const b = await createUserBackup(u.id);
+          created.push({ userId: u.id, backupId: b.backupId, filename: b.filename });
+        }
+        await logSystemEvent({
+          actorUserId: auth.user.id,
+          action: 'backup_created',
+          metadata: { count: created.length }
+        });
+        sendJson(res, 200, { ok: true, backups: created });
+        return true;
+      }
+    }
+
+    return false;
+  } catch (err) {
+    await logErrorEvent({ source: 'v2-router', pathname, method, message: err.message || 'Server error' });
+    sendJson(res, 500, { error: err.message || 'Interner Serverfehler' });
+    return true;
+  }
+}
