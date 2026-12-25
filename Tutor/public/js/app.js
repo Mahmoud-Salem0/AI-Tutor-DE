@@ -37,6 +37,7 @@ import {
   getPersonalizedRecommendations
 } from './engine/state.js';
 import {
+  GOOGLE_CLOUD_VOICE_ID,
   isEmbeddedIframe,
   getGermanVoices,
   speakGerman,
@@ -82,7 +83,7 @@ let pendingEndCorrections = [];
 let streamingAssistantText = '';
 let listeningModeHidden = false;
 let autoSpeakEnabled = true;
-let selectedVoiceName = '';
+let selectedVoiceName = GOOGLE_CLOUD_VOICE_ID;
 let srsIndex = 0;
 let srsFlipped = false;
 let srsLevelFilter = 'ALL';
@@ -1065,8 +1066,8 @@ function renderTutor(container) {
   if (chatMessages.length === 0) initScenarioChat(selectedScenarioId);
   const sc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
   const voices = getGermanVoices();
-  if (!selectedVoiceName && voices.length > 0) {
-    selectedVoiceName = voices[0].name;
+  if (!selectedVoiceName) {
+    selectedVoiceName = GOOGLE_CLOUD_VOICE_ID;
   }
 
   container.innerHTML = `
@@ -1173,16 +1174,13 @@ function renderTutor(container) {
               <input type="range" id="tutor-speed" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
             </div>
 
-            ${
-              voices.length > 0
-                ? `<div style="margin-top:10px;">
-                    <label class="muted" for="tutor-voice" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
-                    <select id="tutor-voice" style="width:100%;">
-                      ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
-                    </select>
-                   </div>`
-                : ''
-            }
+            <div style="margin-top:10px;">
+              <label class="muted" for="tutor-voice" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
+              <select id="tutor-voice" style="width:100%;">
+                <option value="${GOOGLE_CLOUD_VOICE_ID}" ${selectedVoiceName === GOOGLE_CLOUD_VOICE_ID ? 'selected' : ''}>Google Deutsch — Neural Cloud (de-DE)</option>
+                ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
+              </select>
+            </div>
 
             <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="btn btn-sm btn-outline" id="btn-reset-chat" style="width:100%;">🔄 Gespräch neu starten</button>
