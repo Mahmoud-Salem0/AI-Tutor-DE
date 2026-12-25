@@ -459,7 +459,7 @@ function ensureLiveSession() {
   if (liveSession) return liveSession;
   liveSession = new LiveVoiceSession({
     onStateChange: (state, detail, transport) => {
-      const orb = document.getElementById('btn-live-orb');
+      const orb = document.getElementById('');
       const statusText = document.getElementById('live-status-text');
       const transportBadge = document.getElementById('live-transport-badge');
       const pauseBtn = document.getElementById('btn-live-pause');
@@ -747,7 +747,7 @@ function renderTutor(container) {
   container.querySelector('#btn-live-orb')?.addEventListener('click', () => {
     syncSessionConfig();
     if (!session.active) {
-      session.primeAudio(); session.start(); if (chatMessages.length === 1 && chatMessages[0]?.role === 'assistant' && chatMessages[0]?.textDe) session.speakGreeting(chatMessages[0].textDe);
+      session.primeAudio(); session.start({ preferWebRtc: Boolean(backendCaps.openaiRealtimeWebRtcConfigured) }); if (chatMessages.length === 1 && chatMessages[0]?.role === 'assistant' && chatMessages[0]?.textDe) session.speakGreeting(chatMessages[0].textDe);
     } else if (session.paused) {
       session.resume();
     } else if (session.state === 'speaking') {
