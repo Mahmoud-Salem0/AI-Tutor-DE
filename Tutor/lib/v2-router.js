@@ -5,6 +5,7 @@
  * Used directly by server.js (local Node.js) and api/v2.js (Vercel Serverless).
  * Enforces strict per-user isolation and role-based access control (RBAC).
  */
+import crypto from 'node:crypto';
 import {
   ALL_APP_TABS,
   DEFAULT_USER_TABS,
@@ -60,6 +61,16 @@ import {
   updateProviderConfig
 } from './llm-router.js';
 import { buildSystemInstruction, handleTutorRequest, parseJsonSafely } from './tutor-core.js';
+import { recordLearningObservation } from './learning-engine.js';
+import { getAdaptiveConfig, warmupAdaptiveOverlay } from './adaptive-intelligence.js';
+import {
+  evaluateDeploymentHealth,
+  executeRollback,
+  getAutonomyAdminOverview,
+  reviewProposal,
+  runAutonomousImprovementCycle,
+  setAutonomyLevel
+} from './autonomous-improvement.js';
 
 const wordLookupCache = new Map();
 const WORD_LOOKUP_CACHE_MAX = 400;
@@ -504,6 +515,14 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         }
         const estTokens = Math.max(120, Math.ceil((systemPrompt.length + String(routed.text || '').length) / 4));
         await recordUserAiUsage(auth.user.id, { calls: 1, tokens: estTokens, providerId: routed.providerId });
+        recordLearningObservation({
+          type: 'interaction',
+          userId: auth.user.id,
+          providerId: routed.providerId,
+          endpoint: '/api/tutor-routed',
+          latencyMs: routed.latencyMs,
+          ok: true
+        }).catch(() => {});
         sendJson(res, 200, {
           mode: 'live-ai',
           provider: routed.providerId,
@@ -515,6 +534,54 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         });
         return true;
       }
+
+      if (pathname === '/api/telemetry' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await recordLearningObservation({
+          ...body,
+          userId: auth.user.id
+        });
+        sendJson(res, 200, out);
+        return true;
+      }
+
+      if (pathname === '/api/autonomy/runtime-config' && method === 'GET') {
+        const cfg = await getAdaptiveConfig();
+        sendJson(res, 200, {
+          configVersion: cfg.configVersion,
+          stableVersion: cfg.stableVersion,
+          runtimeParams: cfg.runtimeParams
+        });
+        return true;
+      }
+    }
+
+    // Token-authenticated Vercel Cron endpoint for unattended daily autonomous cycles
+    if (pathname === '/api/autonomy/cron' && (method === 'GET' || method === 'POST')) {
+      const expectedSecret = String(env.CRON_SECRET || '').trim();
+      if (!expectedSecret) {
+        sendJson(res, 503, {
+          error: 'CRON_SECRET ist nicht konfiguriert. Unbeaufsichtigte Cron-Zyklen sind deaktiviert.'
+        });
+        return true;
+      }
+      const authHeader = String(req.headers?.authorization || req.headers?.Authorization || '').trim();
+      const supplied = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const a = Buffer.from(supplied, 'utf8');
+      const b = Buffer.from(expectedSecret, 'utf8');
+      const valid = a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+      if (!valid) {
+        await logSystemEvent({ actorUserId: 'cron', action: 'autonomy_cron_unauthorized', targetId: pathname });
+        sendJson(res, 401, { error: 'Ungültiges Cron-Authentifizierungstoken.' });
+        return true;
+      }
+      const report = await runAutonomousImprovementCycle({
+        actor: 'vercel-cron',
+        runFullTests: false
+      });
+      const health = await evaluateDeploymentHealth();
+      sendJson(res, 200, { ok: true, trigger: 'vercel-cron', report, health });
+      return true;
     }
 
     /* ======================================================================
@@ -737,6 +804,57 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           return true;
         }
         sendJson(res, 200, { improvement: updated });
+        return true;
+      }
+
+      // Autonomous Self-Learning & Self-Improving Control Endpoints (Admin RBAC)
+      if (pathname === '/api/admin/autonomy/status' && method === 'GET') {
+        await warmupAdaptiveOverlay();
+        const overview = await getAutonomyAdminOverview();
+        sendJson(res, 200, overview);
+        return true;
+      }
+
+      if (pathname === '/api/admin/autonomy/level' && method === 'PATCH') {
+        const updated = await setAutonomyLevel(body.level, auth.user.id);
+        sendJson(res, 200, { ok: true, autonomyLevel: updated.autonomyLevel, state: updated });
+        return true;
+      }
+
+      if (pathname === '/api/admin/autonomy/run-cycle' && method === 'POST') {
+        const report = await runAutonomousImprovementCycle({
+          actor: auth.user.id,
+          minPatternThreshold: body.minPatternThreshold,
+          runFullTests: body.runFullTests !== false
+        });
+        sendJson(res, 200, { ok: true, report });
+        return true;
+      }
+
+      const autoPropMatch = pathname.match(/^\/api\/admin\/autonomy\/proposals\/([^/]+)\/(approve|reject)$/);
+      if (autoPropMatch && method === 'POST') {
+        const prop = await reviewProposal(autoPropMatch[1], autoPropMatch[2], auth.user.id);
+        if (!prop) {
+          sendJson(res, 404, { error: 'Autonomer Vorschlag nicht gefunden.' });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, proposal: prop });
+        return true;
+      }
+
+      if (pathname === '/api/admin/autonomy/rollback' && method === 'POST') {
+        const rb = await executeRollback({
+          deploymentId: body.deploymentId || null,
+          reason: body.reason || 'manual_admin_rollback',
+          actor: auth.user.id
+        });
+        sendJson(res, 200, { ok: true, rollback: rb });
+        return true;
+      }
+
+      if (pathname === '/api/admin/autonomy/evaluate' && method === 'POST') {
+        const evalRes = await evaluateDeploymentHealth(body.deploymentId || null, body.postMetricsOverride || null);
+        sendJson(res, 200, { ok: true, evaluation: evalRes });
         return true;
       }
 

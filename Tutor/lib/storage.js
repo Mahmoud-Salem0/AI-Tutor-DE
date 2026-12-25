@@ -193,9 +193,20 @@ async function writeJsonAtomic(filePath, data) {
     return;
   }
   await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const payload = JSON.stringify(data, null, 2);
   const tmp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-  await fs.rename(tmp, filePath);
+  await fs.writeFile(tmp, payload, 'utf8');
+  try {
+    await fs.rename(tmp, filePath);
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+      await fs.writeFile(filePath, payload, 'utf8');
+      await fs.unlink(tmp).catch(() => {});
+    } else {
+      await fs.unlink(tmp).catch(() => {});
+      throw err;
+    }
+  }
 }
 
 async function appendJsonl(filePath, record) {
@@ -218,29 +229,40 @@ export function setActiveStorageDir(dir) {
   activeBaseDir = dir ? path.resolve(dir) : '';
 }
 
+const initInFlightByBase = new Map();
+
 export async function ensureStorageInitialized(options = {}) {
   if (options.baseDir) setActiveStorageDir(options.baseDir);
   const p = getStoragePaths(options.baseDir);
-  await Promise.all([
-    fs.mkdir(p.systemLogs, { recursive: true }),
-    fs.mkdir(p.providerLogs, { recursive: true }),
-    fs.mkdir(p.errorLogs, { recursive: true }),
-    fs.mkdir(p.perfLogs, { recursive: true }),
-    fs.mkdir(p.improvementLogs, { recursive: true }),
-    fs.mkdir(p.usersLogsRoot, { recursive: true }),
-    fs.mkdir(p.dbRoot, { recursive: true })
-  ]);
-
-  const policies = await readJsonFile(p.policiesFile, null);
-  if (!policies) {
-    await writeJsonAtomic(p.policiesFile, {
-      conversationRetentionDays: 365,
-      errorLogRetentionDays: 90,
-      autoBackupEnabled: true,
-      registrationMode: 'admin_only', // Controlled by administrator by default
-      updatedAt: new Date().toISOString()
-    });
+  if (initInFlightByBase.has(p.base)) {
+    return initInFlightByBase.get(p.base);
   }
+  const job = (async () => {
+    await Promise.all([
+      fs.mkdir(p.systemLogs, { recursive: true }),
+      fs.mkdir(p.providerLogs, { recursive: true }),
+      fs.mkdir(p.errorLogs, { recursive: true }),
+      fs.mkdir(p.perfLogs, { recursive: true }),
+      fs.mkdir(p.improvementLogs, { recursive: true }),
+      fs.mkdir(p.usersLogsRoot, { recursive: true }),
+      fs.mkdir(p.dbRoot, { recursive: true })
+    ]);
+
+    const policies = await readJsonFile(p.policiesFile, null);
+    if (!policies) {
+      await writeJsonAtomic(p.policiesFile, {
+        conversationRetentionDays: 365,
+        errorLogRetentionDays: 90,
+        autoBackupEnabled: true,
+        registrationMode: 'admin_only', // Controlled by administrator by default
+        updatedAt: new Date().toISOString()
+      });
+    }
+  })().finally(() => {
+    initInFlightByBase.delete(p.base);
+  });
+  initInFlightByBase.set(p.base, job);
+  return job;
 }
 
 export async function ensureUserDirs(userId) {

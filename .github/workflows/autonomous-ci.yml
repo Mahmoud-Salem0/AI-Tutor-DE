@@ -1,0 +1,47 @@
+name: Autonomous CI & Regression Gate
+
+on:
+  push:
+    branches: [ main, "auto-improve/**" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Tutor
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax verification (all core JS modules)
+        run: |
+          node --check lib/learning-engine.js
+          node --check lib/adaptive-intelligence.js
+          node --check lib/autonomous-improvement.js
+          node --check lib/llm-router.js
+          node --check lib/tutor-core.js
+          node --check lib/v2-router.js
+          node --check public/js/engine/live-voice.js
+          node --check public/js/engine/state.js
+          node --check public/js/app.js
+          node --check public/sw.js
+
+      - name: Run Voice Timing & Barge-In Behavioral Suite (7 scenarios)
+        run: node tests/verify-voice-timing.mjs
+
+      - name: Run Autonomous Self-Learning & Rollback Acceptance Suite (11 steps)
+        run: node tests/verify-autonomous-system.mjs
+
+      - name: Run Core, V2 & V3.1.0 Regression Suites (29 checks)
+        run: |
+          node tests/verify-app.mjs
+          node tests/verify-v2.mjs
+          node tests/verify-v31.mjs

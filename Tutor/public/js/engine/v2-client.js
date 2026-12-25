@@ -797,12 +797,13 @@ export async function renderAdminDashboard(container) {
 
   container.innerHTML = `<div class="card"><p class="muted">Lade Administrator-Dashboard …</p></div>`;
 
-  const [ovRes, usrRes, provRes, impRes, polRes] = await Promise.all([
+  const [ovRes, usrRes, provRes, impRes, polRes, autoRes] = await Promise.all([
     apiJson('/api/admin/overview', { method: 'GET' }),
     apiJson('/api/admin/users', { method: 'GET' }),
     apiJson('/api/admin/providers', { method: 'GET' }),
     apiJson('/api/admin/improvements', { method: 'GET' }),
-    apiJson('/api/admin/policies', { method: 'GET' })
+    apiJson('/api/admin/policies', { method: 'GET' }),
+    apiJson('/api/admin/autonomy/status', { method: 'GET' })
   ]);
 
   const ov = ovRes.json || {};
@@ -810,6 +811,7 @@ export async function renderAdminDashboard(container) {
   const providers = provRes.json?.providers || [];
   const improvements = impRes.json?.improvements || [];
   const policies = polRes.json?.policies || {};
+  const auto = autoRes.json || {};
   const aiSum = ov.aiUsageSummary || { todayCalls: 0, totalCalls: 0, todayTokens: 0, totalTokens: 0, totalCostUsd: 0 };
   const totalProvCalls = Math.max(1, providers.reduce((s, p) => s + (p.telemetry?.calls || 0), 0));
 
@@ -818,7 +820,7 @@ export async function renderAdminDashboard(container) {
       <div class="card"><div class="muted">Benutzerkonten</div><div class="kpi-value">${ov.userCount ?? users.length}</div><div class="muted">${ov.activeUserCount ?? users.filter((u) => u.active).length} aktiv</div></div>
       <div class="card"><div class="muted">KI-Anbieter</div><div class="kpi-value">${providers.filter((p) => p.configured).length} / ${providers.length}</div><div class="muted">konfiguriert</div></div>
       <div class="card"><div class="muted">KI-Nutzung (Heute / Gesamt)</div><div class="kpi-value">${aiSum.todayCalls} / ${aiSum.totalCalls}</div><div class="muted">${(aiSum.totalTokens || 0).toLocaleString('de-DE')} Tokens · ~$${Number(aiSum.totalCostUsd || 0).toFixed(4)}</div></div>
-      <div class="card"><div class="muted">Verbesserungen &amp; Modus</div><div class="kpi-value" style="font-size:1.1rem;">${improvements.filter((i) => (i.validationStatus || i.status) === 'pending_review').length} offen · ${policies.registrationMode === 'open' ? 'Offen' : 'Nur Admin'}</div><div class="muted">Aufbewahrung: ${policies.conversationRetentionDays || policies.retentionDays || 365} Tage</div></div>
+      <div class="card"><div class="muted">Autonomie &amp; Version</div><div class="kpi-value" style="font-size:1.1rem;">L${auto.autonomyLevel || 4} · v${escV2(auto.stableVersion || '3.2.0')}</div><div class="muted">${(auto.pendingApprovals || []).length} Freigaben · ${auto.learningStatus?.totalObservations || 0} Beobachtungen</div></div>
     </div>
 
     <div class="card">
@@ -826,6 +828,7 @@ export async function renderAdminDashboard(container) {
         <button type="button" class="auth-tab ${adminTab === 'users' ? 'active' : ''}" data-atab="users">👥 Benutzer &amp; Kontingente (${users.length})</button>
         <button type="button" class="auth-tab ${adminTab === 'access' ? 'active' : ''}" data-atab="access">🔐 Tab-Zugriff (7 Tabs)</button>
         <button type="button" class="auth-tab ${adminTab === 'providers' ? 'active' : ''}" data-atab="providers">🤖 KI-Provider &amp; Nutzung (${providers.length})</button>
+        <button type="button" class="auth-tab ${adminTab === 'autonomy' ? 'active' : ''}" data-atab="autonomy">🧠 Autonomie (L${auto.autonomyLevel || 4})</button>
         <button type="button" class="auth-tab ${adminTab === 'improvements' ? 'active' : ''}" data-atab="improvements">🛠️ Verbesserungen &amp; Logs</button>
         <button type="button" class="auth-tab ${adminTab === 'policies' ? 'active' : ''}" data-atab="policies">🛡️ Richtlinien &amp; Backup</button>
       </div>
@@ -1015,7 +1018,54 @@ export async function renderAdminDashboard(container) {
             ? `<p class="muted">Keine Systemfehler aufgezeichnet.</p>`
             : `<pre class="v2-log-pre">${escV2(JSON.stringify((ov.recentErrors || []).slice(-6), null, 2))}</pre>`
         }`
-              : `
+              : adminTab === 'autonomy'
+                ? `
+        <div style="margin-top:14px; display:flex; flex-direction:column; gap:14px;">
+          <div class="grid-4">
+            <div class="card"><div class="muted">Lern-Engine</div><div class="kpi-value" style="font-size:1.1rem;">${auto.learningStatus?.operational ? '🟢 Aktiv' : '⚪ Aus'}</div><div class="muted">${auto.learningStatus?.totalObservations || 0} Beobachtungen · ${auto.learningStatus?.injectionAttemptsBlocked || 0} Injections blockiert</div></div>
+            <div class="card"><div class="muted">Performance-Baseline</div><div class="kpi-value" style="font-size:1.1rem;">${auto.baseline?.errorRatePct ?? 0}% Fehler</div><div class="muted">Voice: ${auto.baseline?.avgVoiceLatencyMs || 0}ms · Rating: ${auto.baseline?.avgFeedbackRating || 0}/5</div></div>
+            <div class="card"><div class="muted">Adaptive Intelligenz</div><div class="kpi-value" style="font-size:1.1rem;">Cfg v${auto.adaptiveConfig?.configVersion || 1}</div><div class="muted">${auto.adaptiveConfig?.promptDirectivesCount || 0} Regeln · Timing: ${escV2(auto.adaptiveConfig?.runtimeParams?.defaultResponseTiming || 'normal')}</div></div>
+            <div class="card"><div class="muted">GitHub &amp; Drive Sync</div><div class="kpi-value" style="font-size:1.1rem;">${auto.manifest?.exists ? '✅ Manifest' : '⚠️ Fehlt'}</div><div class="muted">Approved: ${auto.manifest?.approvedCount || 0} · Rollbacks: ${auto.manifest?.rollbacksCount || 0}</div></div>
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:end; padding:12px; background:var(--surface-2); border-radius:10px;">
+            <label class="v2-field" style="min-width:260px; flex:1;">
+              <span>Autonomie-Stufe (Level 1–5)</span>
+              <select id="admin-autonomy-level">
+                ${(auto.availableLevels || []).map((lv) => `<option value="${lv.level}" ${lv.level === auto.autonomyLevel ? 'selected' : ''}>Level ${lv.level} — ${escV2(lv.name)}: ${escV2(lv.description)}</option>`).join('')}
+              </select>
+            </label>
+            <button type="button" id="btn-save-autonomy-level" class="btn btn-primary">Stufe speichern</button>
+            <button type="button" id="btn-run-autonomy-cycle" class="btn btn-accent">⚡ Autonomen Zyklus starten</button>
+            <button type="button" id="btn-autonomy-rollback" class="btn btn-danger">↩️ Rollback (Stabile Version)</button>
+          </div>
+
+          <div>
+            <h3>Ausstehende Freigaben (${(auto.pendingApprovals || []).length}) &amp; Vorschläge (${(auto.proposals || []).length})</h3>
+            ${
+              (auto.proposals || []).length === 0
+                ? `<p class="muted">Noch keine autonomen Vorschläge erzeugt. Das System lernt kontinuierlich im Hintergrund.</p>`
+                : `<div class="v2-list">${(auto.proposals || []).slice(0, 12).map((p) => `
+                    <div class="v2-list-item">
+                      <div>
+                        <strong>${escV2(p.title)}</strong> <span class="badge">${escV2(p.riskLevel)}</span> <span class="badge">${escV2(p.status)}</span>
+                        <div class="muted">${escV2(p.rootCause)} · Evidenz: ${p.evidenceCount || 0} · Branch: <code>${escV2(p.branchName || '—')}</code></div>
+                      </div>
+                      ${
+                        p.status === 'pending_approval'
+                          ? `<div style="display:flex; gap:6px;"><button type="button" class="btn btn-sm btn-primary auto-prop-act" data-pid="${escV2(p.id)}" data-dec="approve">Freigeben &amp; Deployen</button><button type="button" class="btn btn-sm btn-danger auto-prop-act" data-pid="${escV2(p.id)}" data-dec="reject">Ablehnen</button></div>`
+                          : `<span class="muted">${escV2(p.deployedAt || p.createdAt || '')}</span>`
+                      }
+                    </div>`).join('')}</div>`
+            }
+          </div>
+
+          <div>
+            <h3>Deployments (${(auto.deployments || []).length}) &amp; Rollbacks (${(auto.rollbacks || []).length})</h3>
+            <div class="muted">Letzter Testlauf: ${auto.lastTestRun ? `${auto.lastTestRun.passed ? '✅ PASS' : '❌ FAIL'} (${auto.lastTestRun.durationMs}ms, ${(auto.lastTestRun.checks || []).length} Checks)` : 'Noch kein Testlauf'} · Drive Recovery Package: <code>${escV2(auto.driveSync?.packagePath || 'Logs/Backups/drive-improvement-package.json')}</code></div>
+          </div>
+        </div>`
+                : `
         <form id="admin-policies-form" style="margin-top:12px; display:flex; flex-direction:column; gap:12px; max-width:520px;">
           <label class="v2-field"><span>Registrierungsmodus</span>
             <select id="apol-reg">
@@ -1235,6 +1285,34 @@ export async function renderAdminDashboard(container) {
         method: 'PATCH',
         body: JSON.stringify({ status: btn.dataset.status })
       });
+      renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelector('#btn-save-autonomy-level')?.addEventListener('click', async () => {
+    const lvl = Number(container.querySelector('#admin-autonomy-level')?.value || 4);
+    const res = await apiJson('/api/admin/autonomy/level', { method: 'PATCH', body: JSON.stringify({ level: lvl }) });
+    v2Callbacks.showToast?.(res.ok ? `✅ Autonomie-Stufe auf Level ${lvl} gesetzt.` : 'Fehler beim Speichern.');
+    if (res.ok) renderAdminDashboard(container);
+  });
+
+  container.querySelector('#btn-run-autonomy-cycle')?.addEventListener('click', async () => {
+    v2Callbacks.showToast?.('⚡ Autonomer Verbesserungszyklus läuft …');
+    const res = await apiJson('/api/admin/autonomy/run-cycle', { method: 'POST', body: JSON.stringify({ runFullTests: true }) });
+    v2Callbacks.showToast?.(res.ok ? `✅ Zyklus abgeschlossen (${res.json?.report?.deployedIds?.length || 0} deployed, ${res.json?.report?.pendingApprovalIds?.length || 0} offen).` : 'Zyklus fehlgeschlagen.');
+    renderAdminDashboard(container);
+  });
+
+  container.querySelector('#btn-autonomy-rollback')?.addEventListener('click', async () => {
+    const res = await apiJson('/api/admin/autonomy/rollback', { method: 'POST', body: JSON.stringify({ reason: 'manual_admin_rollback' }) });
+    v2Callbacks.showToast?.(res.ok ? '↩️ Rollback auf letzte stabile Konfiguration ausgeführt.' : 'Rollback fehlgeschlagen.');
+    renderAdminDashboard(container);
+  });
+
+  container.querySelectorAll('.auto-prop-act').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const res = await apiJson(`/api/admin/autonomy/proposals/${encodeURIComponent(btn.dataset.pid)}/${encodeURIComponent(btn.dataset.dec)}`, { method: 'POST', body: JSON.stringify({}) });
+      v2Callbacks.showToast?.(res.ok ? `✅ Vorschlag ${btn.dataset.dec === 'approve' ? 'freigegeben & deployed' : 'abgelehnt'}.` : 'Aktion fehlgeschlagen.');
       renderAdminDashboard(container);
     });
   });

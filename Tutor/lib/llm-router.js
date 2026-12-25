@@ -21,6 +21,8 @@ import {
   recordPersistentProviderUsage,
   saveProviderConfigsRaw
 } from './storage.js';
+import { getAdaptiveOverlaySync } from './adaptive-intelligence.js';
+import { recordLearningObservation } from './learning-engine.js';
 
 export const DEFAULT_PROVIDERS = [
   {
@@ -315,7 +317,8 @@ export function scoreProviderForTask(provider, taskType = 'live_voice') {
       ? Math.min(20, provider.telemetry.avgLatencyMs / 250)
       : 0;
   const errorPenalty = Math.min(25, provider.telemetry.errorRate * 0.5);
-  return qualityWeight + priorityWeight + roleBonus - latencyPenalty - errorPenalty;
+  const adaptiveDelta = Number(getAdaptiveOverlaySync()?.providerScoreAdjustments?.[provider.id] || 0);
+  return qualityWeight + priorityWeight + roleBonus - latencyPenalty - errorPenalty + adaptiveDelta;
 }
 
 export async function selectRankedProviders(taskType = 'live_voice', env = process.env) {
@@ -330,6 +333,13 @@ export async function selectRankedProviders(taskType = 'live_voice', env = proce
 function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300, errorMessage = '', taskType = 'chat' }) {
   const t = getTelemetry(provider.id);
   t.calls += 1;
+  recordLearningObservation({
+    type: 'provider',
+    providerId: provider.id,
+    ok,
+    latencyMs,
+    summary: ok ? `${provider.id} ${taskType} OK` : `${provider.id} failed (${httpStatus || 'err'})`
+  }).catch(() => {});
   if (ok) {
     t.successes += 1;
     t.lastStatus = 'healthy';

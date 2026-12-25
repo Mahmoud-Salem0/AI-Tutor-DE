@@ -72,6 +72,8 @@ function isV2ApiPath(pathname) {
     pathname === '/api/reports' ||
     pathname.startsWith('/api/reports/') ||
     pathname === '/api/feedback' ||
+    pathname === '/api/telemetry' ||
+    pathname.startsWith('/api/autonomy/') ||
     pathname === '/api/tutor-routed' ||
     pathname === '/api/word-lookup' ||
     pathname.startsWith('/api/usage/') ||

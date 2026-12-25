@@ -10,6 +10,8 @@
  * - Natural, human-like female DaF tutor persona ("Clara / DeutschMeister") across all adaptive modes
  */
 
+import { buildAdaptivePromptBlock } from './adaptive-intelligence.js';
+
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 60;
 const ipHits = new Map();
@@ -107,19 +109,21 @@ export function buildSystemInstruction({
   if (mode === 'voice-stream') {
     return [
       ...humanPersonaRules,
+      buildAdaptivePromptBlock(),
       'STREAMING OUTPUT FORMAT (CRITICAL FOR LOW LATENCY):',
       'First, write ONLY your natural spoken German reply as plain text (no JSON, no markdown, no bullet points, no quotes around the whole reply). Start speaking immediately on the very first token.',
       'Then, whenever the learner made ANY grammar/phrasing mistake OR you introduced 1–2 useful new German expressions, output a single newline followed by the exact delimiter ---META--- and one compact JSON object on the next line:',
       '{"replySupport":"","introducedVocab":[{"de":"...","meaning":"..."}],"corrections":[{"original":"...","corrected":"...","explanationDe":"...","explanationEn":"","explanationAr":"","nativeAlternative":"...","extraExampleDe":"...","category":"...","ruleType":"Regel","source":"Duden / IDS grammis"}]}',
       'If the learner spoke completely natural, error-free German and no vocab note is needed, omit ---META--- for maximum speed.'
-    ].join('\n');
+    ].filter(Boolean).join('\n');
   }
 
   return [
     ...humanPersonaRules,
+    buildAdaptivePromptBlock(),
     'Return ONLY valid JSON (no markdown fences) with keys:',
     '{ "replyDe": string, "replySupport": string, "followUpDe": string, "introducedVocab": [{"de": string, "meaning": string}], "corrections": [{"original": string, "corrected": string, "explanationDe": string, "explanationEn": string, "explanationAr": string, "nativeAlternative": string, "extraExampleDe": string, "category": string, "ruleType": "Regel"|"Stil", "source": string}] }'
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 function unescapeJsonString(raw) {
