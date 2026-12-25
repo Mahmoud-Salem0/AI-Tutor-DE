@@ -49,7 +49,32 @@ export function pickFemaleGermanVoice(preferredName = '') {
   return deVoices[0];
 }
 
-export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, onError) {
+export const GOOGLE_CLOUD_VOICE_ID = 'google-neural-de';
+
+let activeCloudAudio = null;
+let activeCloudAudioUrl = '';
+
+function cleanupCloudAudio() {
+  if (activeCloudAudio) {
+    try {
+      activeCloudAudio.pause();
+      activeCloudAudio.src = '';
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeCloudAudio = null;
+  }
+  if (activeCloudAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeCloudAudioUrl);
+    } catch {
+      // Ignore
+    }
+    activeCloudAudioUrl = '';
+  }
+}
+
+function speakWithBrowserTts(cleanText, safeRate, voiceName, onStart, onEnd, onError) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onError?.('Sprachausgabe (Text-to-Speech) wird von diesem Browser leider nicht unterstützt.');
     return false;
@@ -57,12 +82,13 @@ export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, o
 
   try {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(String(text || '').trim());
+    window.speechSynthesis.resume();
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = 'de-DE';
-    utterance.rate = Math.max(0.6, Math.min(1.4, Number(rate) || 0.95));
-    utterance.pitch = 1.0;
+    utterance.rate = safeRate;
+    utterance.pitch = 1.02;
 
-    const chosen = pickFemaleGermanVoice(voiceName);
+    const chosen = pickFemaleGermanVoice(voiceName === GOOGLE_CLOUD_VOICE_ID ? '' : voiceName);
     if (chosen) utterance.voice = chosen;
 
     utterance.onstart = () => onStart?.();
@@ -79,7 +105,67 @@ export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, o
   }
 }
 
+export function speakGerman(text, rate = 0.98, voiceName = '', onStart, onEnd, onError) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return false;
+  const safeRate = Math.max(0.65, Math.min(1.4, Number(rate) || 0.98));
+
+  stopSpeaking();
+
+  const hasLocalGoogleVoice = getGermanVoices().some((v) => /google/i.test(v.name));
+  const useGoogleCloud =
+    voiceName === GOOGLE_CLOUD_VOICE_ID || (!voiceName && !hasLocalGoogleVoice);
+
+  if (useGoogleCloud && typeof fetch === 'function' && typeof Audio !== 'undefined') {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({ text: cleanText.slice(0, 800), voiceName: 'Aoede', speechRate: safeRate })
+    })
+      .then((resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.blob();
+      })
+      .then((blob) => {
+        if (!blob || blob.size < 200) throw new Error('Empty audio');
+        cleanupCloudAudio();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.playbackRate = safeRate;
+        activeCloudAudio = audio;
+        activeCloudAudioUrl = url;
+        audio.onplay = () => onStart?.();
+        audio.onended = () => {
+          cleanupCloudAudio();
+          onEnd?.();
+        };
+        audio.onerror = () => {
+          cleanupCloudAudio();
+          speakWithBrowserTts(cleanText, safeRate, '', onStart, onEnd, onError);
+        };
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            cleanupCloudAudio();
+            speakWithBrowserTts(cleanText, safeRate, '', onStart, onEnd, onError);
+          });
+        }
+      })
+      .catch(() => {
+        speakWithBrowserTts(cleanText, safeRate, '', onStart, onEnd, onError);
+      })
+      .finally(() => clearTimeout(timer));
+    return true;
+  }
+
+  return speakWithBrowserTts(cleanText, safeRate, voiceName, onStart, onEnd, onError);
+}
+
 export function stopSpeaking() {
+  cleanupCloudAudio();
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
