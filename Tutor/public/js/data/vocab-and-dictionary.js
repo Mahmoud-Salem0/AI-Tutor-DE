@@ -7,7 +7,7 @@
 export const SRS_DECK = [
   {
     id: 'v_a1_1',
-    level: 'A1',
+    level: 'B1',
     german: 'die Entscheidung',
     article: 'die',
     plural: 'die Entscheidungen',
