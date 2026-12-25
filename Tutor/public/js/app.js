@@ -114,6 +114,7 @@ async function detectBackendStatus() {
   } catch {
     // Static / unreachable backend
   }
+  if (backendCaps.liveAiConfigured || backendCaps.liveKitWebRtcConfigured) { document.getElementById('unconfigured-ai-banner')?.remove(); }
   if (!badge || !text) return;
   if (backendCaps.openaiRealtimeWebRtcConfigured) {
     badge.className = 'status-pill live';
@@ -596,7 +597,7 @@ function renderTutor(container) {
   container.innerHTML = `
     ${
       !backendCaps.liveAiConfigured && !backendCaps.liveKitWebRtcConfigured
-        ? `<div class="correction-card" style="margin-top:0; margin-bottom:14px; border-left-color:var(--primary);">
+        ? `<div id="unconfigured-ai-banner" class="correction-card" style="margin-top:0; margin-bottom:14px; border-left-color:var(--primary);">
             <strong>Hinweis zur Live-KI-Konfiguration:</strong> Aktuell ist kein serverseitiger API-Schlüssel (<code>GEMINI_API_KEY</code> oder <code>OPENAI_API_KEY</code>) gesetzt. Es werden <strong>keine gefälschten Chatbot-Antworten</strong> simuliert. Mikrofon, Live-Transkription, Audio-Visualizer und die lokale Duden/IDS-Grammatikprüfung sind aktiv; für unbegrenzte Live-KI-Gespräche setze den Schlüssel auf dem Server (siehe <code>DEPLOYMENT_AND_GOOGLE_SITES.md</code>).
           </div>`
         : ''
