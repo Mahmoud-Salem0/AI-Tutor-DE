@@ -1,16 +1,26 @@
 <!DOCTYPE html>
-<html lang="de" data-theme="light">
+<html lang="de" data-theme="light" data-font-scale="normal">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DeutschMeister AI — Interaktiver KI-Deutschtutor (A1–C2)</title>
-  <meta name="description" content="Personalisierter KI-Deutschtutor (CEFR A1–C2) mit Sprachtrainer, Korrekturen, 10 Lernmodulen, SM-2 Wortschatz, Übersetzer (DE/AR/EN) und Goethe/telc/ÖSD-Prüfungsvorbereitung." />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>DeutschMeister AI — Live KI-Deutschtutor (A1–C2)</title>
+  <meta name="description" content="Personalisierter KI-Deutschtutor (CEFR A1–C2) mit Echtzeit-Sprachgespräch, Grammatik-Korrekturen, 10 Lernmodulen, SM-2 Wortschatz, Übersetzer (DE/AR/EN) und Goethe/telc/ÖSD-Prüfungsvorbereitung." />
+  <meta name="theme-color" content="#1e40af" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="DeutschMeister" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body>
+  <a class="skip-link" href="#view-container">Zum Hauptinhalt springen</a>
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
   <div id="app-shell" class="app-shell">
     <!-- Sidebar Navigation -->
     <aside class="sidebar" id="sidebar" aria-label="Hauptnavigation">
@@ -18,44 +28,52 @@
         <div class="brand-logo" aria-hidden="true">DM</div>
         <div>
           <div class="brand-title">DeutschMeister AI</div>
-          <div class="brand-sub">Dein persönlicher DaF-Tutor</div>
+          <div class="brand-sub">Live DaF-Coach · A1–C2</div>
         </div>
       </div>
 
-      <nav class="nav-list" role="navigation">
-        <button class="nav-item active" data-view="dashboard">
-          <span class="nav-icon">🏠</span>
+      <nav class="nav-list" aria-label="Bereiche">
+        <button type="button" class="nav-item active" data-view="dashboard" aria-current="page">
+          <span class="nav-icon" aria-hidden="true">🏠</span>
           <span>Dashboard</span>
         </button>
-        <button class="nav-item" data-view="tutor">
-          <span class="nav-icon">🎙️</span>
-          <span>KI-Sprachtutor</span>
+        <button type="button" class="nav-item" data-view="tutor">
+          <span class="nav-icon" aria-hidden="true">🎙️</span>
+          <span>Live-Sprachtutor</span>
+          <span class="nav-pill">Live</span>
         </button>
-        <button class="nav-item" data-view="translator">
-          <span class="nav-icon">🌐</span>
-          <span>Übersetzer &amp; Hilfe</span>
+        <button type="button" class="nav-item" data-view="modules">
+          <span class="nav-icon" aria-hidden="true">📚</span>
+          <span>Lernmodule</span>
         </button>
-        <button class="nav-item" data-view="modules">
-          <span class="nav-icon">📚</span>
-          <span>10 Lernmodule</span>
-        </button>
-        <button class="nav-item" data-view="srs">
-          <span class="nav-icon">🧠</span>
+        <button type="button" class="nav-item" data-view="srs">
+          <span class="nav-icon" aria-hidden="true">🧠</span>
           <span>Wortschatz (SRS)</span>
         </button>
-        <button class="nav-item" data-view="assessment">
-          <span class="nav-icon">🎯</span>
-          <span>Tests &amp; Statistik</span>
+        <button type="button" class="nav-item" data-view="translator">
+          <span class="nav-icon" aria-hidden="true">🌐</span>
+          <span>Übersetzer &amp; Hilfe</span>
+        </button>
+        <button type="button" class="nav-item" data-view="assessment">
+          <span class="nav-icon" aria-hidden="true">🎯</span>
+          <span>Prüfung &amp; Statistik</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings">
+          <span class="nav-icon" aria-hidden="true">⚙️</span>
+          <span>Profil &amp; Einstellungen</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div id="ai-mode-badge" class="status-pill offline" title="Status der KI-Verbindung">
-          <span class="status-dot"></span>
+        <button type="button" id="btn-install-pwa" class="btn btn-sm btn-accent hidden" style="width:100%;">
+          📲 Als App installieren
+        </button>
+        <div id="ai-mode-badge" class="status-pill offline" title="Status der KI-Verbindung" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
           <span id="ai-mode-text">Lern-Engine aktiv</span>
         </div>
         <div class="sources-mini">
-          Orientiert an: Goethe-Institut · DW · Duden · IDS · CEFR · telc · ÖSD
+          Goethe-Institut · DW · Duden · IDS · CEFR · telc · ÖSD
         </div>
       </div>
     </aside>
@@ -65,11 +83,11 @@
       <!-- Top Control Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="Menü öffnen">☰</button>
+          <button type="button" id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="Menü öffnen" aria-controls="sidebar" aria-expanded="false">☰</button>
           <h1 id="page-title" class="page-title">Lern-Dashboard</h1>
           <span id="embed-popout-wrap" class="hidden">
             <a id="btn-popout-voice" class="btn btn-sm btn-outline" target="_blank" rel="noopener noreferrer">
-              ↗ In neuem Tab (Sprachmodus)
+              ↗ Vollbild-Sprachmodus
             </a>
           </span>
         </div>
@@ -83,27 +101,30 @@
               <option value="B1">B1 · Mittelstufe</option>
               <option value="B2">B2 · Fortgeschritten</option>
               <option value="C1">C1 · Fachkundig</option>
-              <option value="C2">C2 · Annähernd muttersprachlich</option>
+              <option value="C2">C2 · Muttersprachlich</option>
             </select>
           </label>
 
           <label class="control-group" title="Sprachhilfe (Deutsch bleibt Hauptunterrichtssprache)">
-            <span class="control-label">Hilfssprache</span>
+            <span class="control-label">Hilfe</span>
             <select id="select-help-lang" aria-label="Hilfssprache">
-              <option value="de">🇩🇪 Nur Deutsch</option>
-              <option value="en">🇬🇧 Deutsch + English</option>
-              <option value="ar">🇸🇦 Deutsch + العربية</option>
+              <option value="de">🇩🇪 Deutsch</option>
+              <option value="en">🇬🇧 + English</option>
+              <option value="ar">🇸🇦 + العربية</option>
             </select>
           </label>
 
-          <button id="btn-theme" class="icon-btn" title="Hell-/Dunkelmodus umschalten" aria-label="Design umschalten">
+          <button type="button" id="btn-theme" class="icon-btn" title="Hell-/Dunkelmodus umschalten" aria-label="Design umschalten">
             🌙
+          </button>
+          <button type="button" id="btn-topbar-settings" class="icon-btn" title="Profil &amp; Einstellungen" aria-label="Profil und Einstellungen öffnen">
+            ⚙️
           </button>
         </div>
       </header>
 
       <!-- Embed / Voice Notice Banner (shown dynamically if needed) -->
-      <div id="global-banner" class="global-banner hidden" role="status"></div>
+      <div id="global-banner" class="global-banner hidden" role="status" aria-live="polite"></div>
 
       <!-- Dynamic View Container -->
       <main id="view-container" class="view-container" tabindex="-1">
@@ -112,18 +133,18 @@
     </div>
   </div>
 
-  <!-- Mobile Bottom Navigation -->
-  <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
-    <button class="mnav-item active" data-view="dashboard"><span>🏠</span><small>Start</small></button>
-    <button class="mnav-item" data-view="tutor"><span>🎙️</span><small>Tutor</small></button>
-    <button class="mnav-item" data-view="translator"><span>🌐</span><small>Hilfe</small></button>
-    <button class="mnav-item" data-view="modules"><span>📚</span><small>Module</small></button>
-    <button class="mnav-item" data-view="srs"><span>🧠</span><small>SRS</small></button>
-    <button class="mnav-item" data-view="assessment"><span>🎯</span><small>Tests</small></button>
+  <!-- Smartphone Bottom Navigation -->
+  <nav class="mobile-bottom-nav" aria-label="Mobile Hauptnavigation">
+    <button type="button" class="mnav-item active" data-view="dashboard" aria-current="page"><span aria-hidden="true">🏠</span><small>Start</small></button>
+    <button type="button" class="mnav-item" data-view="tutor"><span aria-hidden="true">🎙️</span><small>Live</small></button>
+    <button type="button" class="mnav-item" data-view="modules"><span aria-hidden="true">📚</span><small>Module</small></button>
+    <button type="button" class="mnav-item" data-view="srs"><span aria-hidden="true">🧠</span><small>SRS</small></button>
+    <button type="button" class="mnav-item" data-view="translator"><span aria-hidden="true">🌐</span><small>Hilfe</small></button>
+    <button type="button" class="mnav-item" data-view="assessment"><span aria-hidden="true">🎯</span><small>Tests</small></button>
   </nav>
 
   <!-- Toast Notification -->
-  <div id="toast" class="toast hidden" role="alert" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="./js/app.js"></script>
 </body>
