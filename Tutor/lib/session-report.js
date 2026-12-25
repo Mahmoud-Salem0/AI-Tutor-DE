@@ -424,7 +424,13 @@ export async function completeAndEvaluateSession({
   memory.interestsAndTopics = mergedTopics;
 
   const primaryTopic = signals.topics[0] || scenario;
-  const lastUserSnippet = (userTurns[userTurns.length - 1] || '').slice(0, 110);
+  const meaningfulTurn = [...userTurns]
+    .reverse()
+    .find((t) => {
+      const cleaned = String(t || '').trim();
+      return cleaned.length >= 15 && cleaned.split(/\s+/).length >= 3;
+    });
+  const lastUserSnippet = (meaningfulTurn || '').slice(0, 110);
   const summaryDe = `Gespräch (${scenario}, ${userTurns.length} Beiträge, ${totalWords} Wörter) über ${primaryTopic}. ${
     mergedMistakes.length > 0
       ? `Schwerpunkte zur Verbesserung: ${uniqueCats.slice(0, 2).join(', ')}.`

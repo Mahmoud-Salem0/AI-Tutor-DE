@@ -308,9 +308,18 @@ export async function handleTutorRequest(payload, env = process.env) {
     const geminiKey = String(env.GEMINI_API_KEY || '').trim();
     const openaiKey = String(env.OPENAI_API_KEY || '').trim();
 
+    const trimmedHistory = [...history];
+    while (
+      trimmedHistory.length > 0 &&
+      trimmedHistory[trimmedHistory.length - 1]?.role !== 'assistant' &&
+      String(trimmedHistory[trimmedHistory.length - 1]?.text || '').trim() === userMessage.trim()
+    ) {
+      trimmedHistory.pop();
+    }
+
     if (caps.activeProvider === 'gemini' && geminiKey) {
       const modelsBase = env.GEMINI_API_BASE || ['https://', 'generativelanguage.googleapis.com', '/v1beta/models/'].join('');
-      const contents = history.map((m) => ({
+      const contents = trimmedHistory.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: String(m.text || '').slice(0, 1200) }]
       }));
@@ -349,7 +358,7 @@ export async function handleTutorRequest(payload, env = process.env) {
       const endpoint = env.OPENAI_API_ENDPOINT || ['https://', 'api.openai.com', '/v1/chat/completions'].join('');
       const messages = [
         { role: 'system', content: systemInstruction },
-        ...history.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '').slice(0, 1200) })),
+        ...trimmedHistory.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '').slice(0, 1200) })),
         { role: 'user', content: userMessage }
       ];
       const resp = await fetch(endpoint, {
@@ -444,6 +453,13 @@ export async function streamTutorSse(payload, res, env = process.env) {
     });
 
     const history = Array.isArray(payload?.history) ? payload.history.slice(-10) : [];
+    while (
+      history.length > 0 &&
+      history[history.length - 1]?.role !== 'assistant' &&
+      String(history[history.length - 1]?.text || '').trim() === userMessage.trim()
+    ) {
+      history.pop();
+    }
     const contents = history.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.text || '').slice(0, 1200) }]

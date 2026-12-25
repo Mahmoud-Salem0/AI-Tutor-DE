@@ -316,10 +316,14 @@ function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300,
     t.estimatedCostUsd += (estTokens / 1000) * (provider.estCostPer1kUsd || 0);
   } else {
     t.errors += 1;
-    t.lastStatus = httpStatus === 429 ? 'rate_limited' : 'error';
-    t.lastError = String(errorMessage || `HTTP ${httpStatus}`).slice(0, 200);
-    // 60s circuit-breaker cooldown on 429 or 5xx/timeout
-    t.cooldownUntil = Date.now() + 60_000;
+    const errText = String(errorMessage || `HTTP ${httpStatus}`).slice(0, 200);
+    const isBillingOrQuota =
+      httpStatus === 402 ||
+      /billing|credit|balance|subscription|payment|3D Secure|insufficient_balance/i.test(errText);
+    t.lastStatus = isBillingOrQuota ? 'billing_required' : httpStatus === 429 ? 'rate_limited' : 'error';
+    t.lastError = errText;
+    // 30-min cooldown for unfunded/billing-blocked providers; 60s cooldown for transient 429/5xx
+    t.cooldownUntil = Date.now() + (isBillingOrQuota ? 30 * 60_000 : 60_000);
   }
 
   logProviderEvent({

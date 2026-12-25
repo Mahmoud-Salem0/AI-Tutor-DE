@@ -1222,7 +1222,7 @@ function renderModules(container) {
             <span class="badge">Modul ${m.number}</span>
           </div>
           <div style="font-weight:700; margin-top:6px;">${esc(m.titleDe)}</div>
-          <div class="muted" style="font-size:0.78rem;">${esc(m.titleEn)} · ${esc(m.titleAr)}</div>
+          <div class="muted" style="font-size:0.78rem;">${esc(m.titleEn)} · <span lang="ar" dir="rtl" style="font-family:'Noto Sans Arabic', var(--font-sans);">${esc(m.titleAr)}</span></div>
         </button>`
       ).join('')}
     </div>

@@ -35,7 +35,7 @@
   --shadow: 0 4px 16px rgba(16, 24, 40, 0.06);
   --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.12);
 
-  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans Arabic', sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans Arabic', sans-serif;
   --space-1: 4px;
   --space-2: 8px;
@@ -568,6 +568,7 @@ textarea {
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 700;
+  white-space: nowrap;
   background: var(--primary-soft);
   color: var(--primary);
 }
@@ -831,6 +832,7 @@ textarea {
 }
 
 .module-tile {
+  font-family: var(--font-sans);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);

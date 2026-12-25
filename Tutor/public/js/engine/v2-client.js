@@ -614,14 +614,38 @@ export function bindAnalyticsV2Handlers(container) {
 /* ============================================================================
    5. PERSONAL MEMORY REVIEW, EDIT, EXPORT & DELETION PANEL (IN SETTINGS)
    ============================================================================ */
+function formatWeaknessesSummary(gw) {
+  if (!gw) return '';
+  if (Array.isArray(gw)) {
+    return gw.map((w) => `${w.category || w} (${w.count || 1}×)`).join(', ');
+  }
+  if (typeof gw === 'object') {
+    return Object.entries(gw)
+      .map(([cat, info]) => `${cat} (${info?.count || 1}×)`)
+      .join(', ');
+  }
+  return '';
+}
+
 export function renderMemorySettingsHtml() {
   if (!v2Session.authenticated || !v2Session.memory) return '';
   const mem = v2Session.memory;
   const id = mem.identity || {};
   const prof = mem.proficiency || {};
-  const topics = (mem.interestsAndTopics || []).join(', ');
-  const weaknesses = (mem.grammarWeaknesses || []).map((w) => `${w.category} (${w.count || 1}×)`).join(', ');
-  const vocabCount = (mem.vocabularyLearned || []).length;
+  const topics = Array.isArray(mem.interestsAndTopics) ? mem.interestsAndTopics.join(', ') : '';
+  const objectives = Array.isArray(prof.objectives)
+    ? prof.objectives
+    : Array.isArray(id.learningObjectives)
+      ? id.learningObjectives
+      : [];
+  const corrVal = String(prof.correctionIntensity || id.correctionIntensity || 'balanced');
+  const corrMode = corrVal.includes('gentle') || corrVal.includes('Sanft')
+    ? 'gentle'
+    : corrVal.includes('strict') || corrVal.includes('Intensiv')
+      ? 'strict'
+      : 'balanced';
+  const weaknesses = formatWeaknessesSummary(mem.grammarWeaknesses);
+  const vocabCount = Array.isArray(mem.vocabularyLearned) ? mem.vocabularyLearned.length : 0;
 
   return `
     <section class="card" style="margin-top:16px;">
@@ -635,18 +659,18 @@ export function renderMemorySettingsHtml() {
       <p class="muted" style="margin-top:0;">Clara nutzt dieses strukturierte Gedächtnis, um Gespräche natürlich fortzusetzen. Du behältst jederzeit volle Kontrolle.</p>
       <form id="v2-mem-form" class="grid-2" style="gap:12px;">
         <label class="v2-field"><span>Bevorzugter Name</span><input type="text" id="v2-mem-name" value="${escV2(id.preferredName || '')}" /></label>
-        <label class="v2-field"><span>Lernziele</span><input type="text" id="v2-mem-goals" value="${escV2((id.learningObjectives || []).join(', '))}" /></label>
+        <label class="v2-field"><span>Lernziele</span><input type="text" id="v2-mem-goals" value="${escV2(objectives.join(', '))}" /></label>
         <label class="v2-field"><span>Interessen &amp; Gesprächsthemen (kommagetrennt)</span><input type="text" id="v2-mem-topics" value="${escV2(topics)}" /></label>
         <label class="v2-field"><span>Gesprächsstil &amp; Korrekturintensität</span>
           <select id="v2-mem-corr">
-            <option value="gentle" ${id.correctionIntensity === 'gentle' ? 'selected' : ''}>Sanft (nur wichtige Fehler)</option>
-            <option value="balanced" ${!id.correctionIntensity || id.correctionIntensity === 'balanced' ? 'selected' : ''}>Ausgewogen (Standard)</option>
-            <option value="strict" ${id.correctionIntensity === 'strict' ? 'selected' : ''}>Intensiv (alle Fehler &amp; Stil)</option>
+            <option value="gentle" ${corrMode === 'gentle' ? 'selected' : ''}>Sanft (nur wichtige Fehler)</option>
+            <option value="balanced" ${corrMode === 'balanced' ? 'selected' : ''}>Ausgewogen (Standard)</option>
+            <option value="strict" ${corrMode === 'strict' ? 'selected' : ''}>Intensiv (alle Fehler &amp; Stil)</option>
           </select>
         </label>
         <div style="grid-column:1 / -1; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
           <div class="muted">
-            Gespeichert: <strong>${(mem.conversationSummaries || []).length}</strong> Sitzungszusammenfassungen · <strong>${vocabCount}</strong> Vokabeln · Erkannte Schwächen: ${escV2(weaknesses || 'noch keine')} · CEFR: ${escV2(prof.currentCefr || 'B1')}
+            Gespeichert: <strong>${(mem.conversationSummaries || []).length}</strong> Sitzungszusammenfassungen · <strong>${vocabCount}</strong> Vokabeln · Erkannte Schwächen: ${escV2(weaknesses || 'noch keine')} · CEFR: ${escV2(prof.cefrLevel || prof.currentCefr || 'B1')}
           </div>
           <button type="submit" class="btn btn-sm btn-primary">💾 Gedächtnis speichern</button>
         </div>
@@ -674,7 +698,8 @@ export function bindMemorySettingsHandlers(container, rerender) {
     const res = await apiJson('/api/memory', {
       method: 'PATCH',
       body: JSON.stringify({
-        identity: { preferredName, learningObjectives: goals, correctionIntensity },
+        identity: { preferredName },
+        proficiency: { objectives: goals, correctionIntensity },
         interestsAndTopics: interests
       })
     });
@@ -758,8 +783,8 @@ export async function renderAdminDashboard(container) {
           <label class="v2-field"><span>Name</span><input type="text" id="au-name" required placeholder="Max Mustermann" /></label>
           <label class="v2-field"><span>E-Mail</span><input type="email" id="au-email" required placeholder="max@beispiel.de" /></label>
           <label class="v2-field"><span>Start-Passwort</span><input type="password" id="au-pass" required minlength="8" placeholder="Mind. 8 Zeichen" /></label>
-          <div style="display:flex; gap:6px;">
-            <select id="au-level" aria-label="CEFR Niveau"><option value="A1">A1</option><option value="A2">A2</option><option value="B1" selected>B1</option><option value="B2">B2</option><option value="C1">C1</option><option value="C2">C2</option></select>
+          <div style="display:flex; gap:6px; align-items:end;">
+            <label class="v2-field" style="flex:1;"><span>CEFR</span><select id="au-level" aria-label="CEFR Niveau"><option value="A1">A1</option><option value="A2">A2</option><option value="B1" selected>B1</option><option value="B2">B2</option><option value="C1">C1</option><option value="C2">C2</option></select></label>
             <button type="submit" class="btn btn-sm btn-primary">+ Anlegen</button>
           </div>
         </form>
@@ -810,11 +835,11 @@ export async function renderAdminDashboard(container) {
                   <td><span class="badge ${p.configured && p.enabled ? 'badge-accent' : ''}">${p.configured ? (p.enabled ? 'Aktiv' : 'Deaktiviert') : 'Key fehlt'}</span></td>
                   <td>${p.germanQualityScore ?? p.germanQuality ?? '—'}/100</td>
                   <td>${p.telemetry?.avgLatencyMs ? `${p.telemetry.avgLatencyMs}ms` : '—'}</td>
-                  <td>${p.telemetry?.errorRate != null ? `${Math.round(p.telemetry.errorRate * 100)}%` : '0%'}</td>
+                  <td>${p.telemetry?.errorRate != null ? `${Math.round(p.telemetry.errorRate)}%` : '0%'}</td>
                   <td>${p.priority}</td>
                   <td style="display:flex; gap:6px;">
                     <button type="button" class="btn btn-sm btn-outline ap-toggle" data-pid="${escV2(p.id)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? 'Aus' : 'An'}</button>
-                    <button type="button" class="btn btn-sm btn-primary ap-test" data-pid="${escV2(p.id)}">Test</button>
+                    <button type="button" class="btn btn-sm btn-primary ap-test" data-pid="${escV2(p.id)}" ${!p.configured ? 'disabled title="Zuerst API-Key setzen"' : ''}>Test</button>
                   </td>
                 </tr>`
                 )
@@ -832,24 +857,36 @@ export async function renderAdminDashboard(container) {
             : `<div style="display:flex; flex-direction:column; gap:8px;">
                  ${improvements
                    .slice(0, 12)
-                   .map(
-                     (item) => `
+                   .map((item) => {
+                     const st = item.validationStatus || item.status || 'pending_review';
+                     const stLabel = st === 'pending_review' ? 'Offen' : st === 'approved' ? 'Freigegeben' : st === 'rejected' ? 'Abgelehnt' : st;
+                     const title = item.issueSummary || item.title || item.category || item.scope || 'Verbesserungsvorschlag';
+                     const detail = item.proposedChange || item.rootCause || item.rationale || item.details || '';
+                     return `
                    <div style="padding:10px; border:1px solid var(--border); border-radius:10px; display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap;">
-                     <div>
-                       <strong>${escV2(item.title || item.category || 'Vorschlag')}</strong> <span class="badge">${escV2(item.status)}</span>
-                       <div class="muted">${escV2(item.rationale || item.details || '')}</div>
+                     <div style="min-width:220px; flex:1;">
+                       <strong>${escV2(title)}</strong> <span class="badge ${st === 'approved' ? 'badge-accent' : st === 'rejected' ? 'badge-danger' : ''}">${escV2(stLabel)}</span>
+                       ${detail ? `<div class="muted" style="margin-top:3px;">${escV2(detail)}</div>` : ''}
                      </div>
-                     <div style="display:flex; gap:6px;">
-                       <button type="button" class="btn btn-sm btn-accent aimp-act" data-iid="${escV2(item.id)}" data-status="approved">Freigeben</button>
-                       <button type="button" class="btn btn-sm btn-outline aimp-act" data-iid="${escV2(item.id)}" data-status="rejected">Ablehnen</button>
-                     </div>
-                   </div>`
-                   )
+                     ${
+                       st === 'pending_review'
+                         ? `<div style="display:flex; gap:6px;">
+                              <button type="button" class="btn btn-sm btn-accent aimp-act" data-iid="${escV2(item.id)}" data-status="approved">Freigeben</button>
+                              <button type="button" class="btn btn-sm btn-outline aimp-act" data-iid="${escV2(item.id)}" data-status="rejected">Ablehnen</button>
+                            </div>`
+                         : ''
+                     }
+                   </div>`;
+                   })
                    .join('')}
                </div>`
         }
         <h3 style="margin-top:16px;">Letzte Systemfehler (${(ov.recentErrors || []).length})</h3>
-        <pre class="v2-log-pre">${escV2(JSON.stringify((ov.recentErrors || []).slice(-6), null, 2))}</pre>`
+        ${
+          (ov.recentErrors || []).length === 0
+            ? `<p class="muted">Keine Systemfehler aufgezeichnet.</p>`
+            : `<pre class="v2-log-pre">${escV2(JSON.stringify((ov.recentErrors || []).slice(-6), null, 2))}</pre>`
+        }`
               : `
         <form id="admin-policies-form" style="margin-top:12px; display:flex; flex-direction:column; gap:12px; max-width:520px;">
           <label class="v2-field"><span>Registrierungsmodus</span>
@@ -859,9 +896,12 @@ export async function renderAdminDashboard(container) {
             </select>
           </label>
           <label class="v2-field"><span>Aufbewahrungsfrist für Logs &amp; Berichte (Tage)</span>
-            <input type="number" id="apol-ret" min="7" max="3650" value="${policies.retentionDays || 365}" />
+            <input type="number" id="apol-ret" min="7" max="3650" value="${policies.conversationRetentionDays || policies.retentionDays || 365}" />
           </label>
-          <button type="submit" class="btn btn-primary" style="width:fit-content;">Richtlinien speichern</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary">Richtlinien speichern</button>
+            <button type="button" id="admin-system-backup" class="btn btn-outline">💾 System-Backup exportieren (JSON)</button>
+          </div>
         </form>
         <div class="muted" style="margin-top:12px;">Speicherpfad: <code>${escV2(ov.storageRoot || 'Tutor/Logs')}</code></div>`
       }
@@ -921,7 +961,7 @@ export async function renderAdminDashboard(container) {
         box.innerHTML = `
           <div class="correction-card" style="border-left-color:var(--primary);">
             <strong>Benutzer-Profil: ${escV2(d.user?.displayName || d.user?.name || d.user?.email)} (${escV2(d.user?.email)})</strong>
-            <div class="muted">CEFR: ${escV2(d.user?.cefrLevel)} · Sitzungsberichte: ${(d.reports || []).length} · Interessen: ${escV2((d.memory?.interestsAndTopics || []).join(', ') || '—')} · Grammatik-Schwächen: ${escV2((d.memory?.grammarWeaknesses || []).map((w) => w.category).join(', ') || '—')}</div>
+            <div class="muted">CEFR: ${escV2(d.user?.cefrLevel)} · Sitzungsberichte: ${(d.reports || []).length} · Interessen: ${escV2((d.memory?.interestsAndTopics || []).join(', ') || '—')} · Grammatik-Schwächen: ${escV2(formatWeaknessesSummary(d.memory?.grammarWeaknesses) || '—')}</div>
           </div>`;
       }
     });
@@ -996,5 +1036,26 @@ export async function renderAdminDashboard(container) {
       })
     });
     v2Callbacks.showToast?.(res.ok ? '✅ Richtlinien gespeichert.' : 'Fehler beim Speichern.');
+  });
+
+  container.querySelector('#admin-system-backup')?.addEventListener('click', () => {
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      overview: ov,
+      users,
+      providers: providers.map(({ id, name, model, enabled, configured, priority, telemetry }) => ({
+        id, name, model, enabled, configured, priority, telemetry
+      })),
+      improvements,
+      policies
+    };
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `deutschmeister-admin-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    v2Callbacks.showToast?.('💾 System-Backup als JSON exportiert.');
   });
 }

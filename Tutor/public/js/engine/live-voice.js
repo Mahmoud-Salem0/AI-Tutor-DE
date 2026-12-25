@@ -516,6 +516,7 @@ export class LiveVoiceSession {
 
     this._pauseRecognitionForSpeech();
     this.cb.onUserTurn?.(userText);
+    const priorHistory = this.history.slice(-10);
     this.history.push({ role: 'user', text: userText });
     this.setState('thinking', 'Clara hört zu & antwortet …');
 
@@ -530,7 +531,7 @@ export class LiveVoiceSession {
         weaknesses: this.learnerWeaknesses,
         continuityContext: this.continuityContext || ''
       },
-      history: this.history.slice(-10)
+      history: priorHistory
     };
 
     this._userAborted = false;
