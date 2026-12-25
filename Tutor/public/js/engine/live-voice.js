@@ -442,7 +442,7 @@ export class LiveVoiceSession {
     };
 
     this.abortController = new AbortController();
-    const reqTimer = setTimeout(() => this.abortController?.abort(), 9000);
+    let firstChunkTimer = setTimeout(() => this.abortController?.abort(), 6_500); const totalTimer = setTimeout(() => this.abortController?.abort(), 14_000);
 
     let streamedText = '';
     let streamedCount = 0;
@@ -502,7 +502,7 @@ export class LiveVoiceSession {
             if (currentEvent === 'sentence' || currentEvent === 'chunk') {
               const sentence = String(payload.textDe || payload.text || '').trim();
               if (sentence) {
-                streamSucceeded = true;
+                if (firstChunkTimer) { clearTimeout(firstChunkTimer); firstChunkTimer = null; } streamSucceeded = true;
                 const isFirst = streamedCount === 0;
                 streamedCount += 1;
                 if (isFirst && this._turnTiming && !this._turnTiming.ttfsMs) {
@@ -537,20 +537,20 @@ export class LiveVoiceSession {
             this.setState(this.active && !this.paused ? 'listening' : 'idle', 'Bereit für deine nächste Antwort.');
             this._resumeRecognitionAfterSpeech();
           }
-          clearTimeout(reqTimer);
+          clearTimeout(firstChunkTimer); clearTimeout(totalTimer);
           return;
         }
       }
     } catch (err) {
       if (err?.name === 'AbortError' &&this._userAborted) {
-        clearTimeout(reqTimer);
+        clearTimeout(firstChunkTimer); clearTimeout(totalTimer);
         return;
       }
     }
 
     // Fallback to POST /api/tutor (mode: 'chat')
     try {
-    clearTimeout(reqTimer);
+    clearTimeout(firstChunkTimer); clearTimeout(totalTimer);
     if (this._userAborted) return;
     this.abortController = new AbortController();
    this._fallbackTimer = setTimeout(() => this.abortController?.abort(), 16000);
@@ -614,7 +614,7 @@ export class LiveVoiceSession {
       );
       this._resumeRecognitionAfterSpeech();
     } finally {
-      clearTimeout(reqTimer);
+      clearTimeout(firstChunkTimer); clearTimeout(totalTimer);
       clearTimeout(this._fallbackTimer);
     }
   }
