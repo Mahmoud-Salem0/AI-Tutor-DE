@@ -535,6 +535,21 @@ export class LiveVoiceSession {
     };
 
     this._userAborted = false;
+    // Check per-user AI quota before opening Edge SSE stream
+    try {
+      const qResp = await fetch('/api/usage/me', { method: 'GET', credentials: 'same-origin' });
+      if (qResp.ok) {
+        const qData = await qResp.json();
+        if (qData && qData.allowed === false) {
+          this.cb.onUnconfiguredOrError?.({ mode: 'quota_exceeded', error: qData.error || 'Tageslimit erreicht.' });
+          this.setState(this.active ? 'listening' : 'idle', qData.error || 'Tageslimit erreicht.');
+          return;
+        }
+      }
+    } catch {
+      // Non-blocking if unauthenticated or offline
+    }
+
     const streamedOk = await this._tryStreamTurn(bodyObj);
     if (streamedOk) return;
 
@@ -599,6 +614,15 @@ export class LiveVoiceSession {
               completed = true;
               this.history.push({ role: 'assistant', text: payload.replyDe });
               this.cb.onAssistantComplete?.(payload);
+              // Fire-and-forget persistent usage tracking for Edge stream turns
+              const latencyMs = this._turnTiming ? Math.round(performance.now() - this._turnTiming.turnStart) : 0;
+              const estTokens = Math.max(150, Math.ceil((String(bodyObj.message || '').length + String(payload.replyDe || '').length) / 3.5));
+              fetch('/api/usage/track', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ providerId: payload.provider || 'gemini', estTokens, latencyMs, ok: true })
+              }).catch(() => {});
               if (!receivedAnySentence && this.autoSpeak && payload.replyDe) {
                 this._enqueuePipelinedTts(payload.replyDe, true);
               } else if (!this.autoSpeak || (!this.isSpeakingTts && this.ttsQueue.length === 0)) {

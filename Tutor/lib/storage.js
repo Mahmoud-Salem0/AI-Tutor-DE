@@ -83,6 +83,8 @@ export function getStoragePaths(customDir = '') {
     sessionsDbFile: path.join(dbRoot, 'sessions.json'),
     resetTokensFile: path.join(dbRoot, 'reset-tokens.json'),
     providersFile: path.join(dbRoot, 'providers.json'),
+    providerUsageFile: path.join(dbRoot, 'provider-usage.json'),
+    userUsageFile: path.join(dbRoot, 'user-usage.json'),
     policiesFile: path.join(dbRoot, 'policies.json'),
     improvementsFile: path.join(dbRoot, 'improvements.json')
   };
@@ -489,4 +491,210 @@ export async function getProviderConfigsRaw() {
 export async function saveProviderConfigsRaw(configs) {
   const p = getStoragePaths();
   await writeJsonAtomic(p.providersFile, configs);
+}
+
+/* ==========================================================================
+   PERSISTENT PER-PROVIDER AI USAGE & PER-USER QUOTA CONTROLS
+   ========================================================================== */
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export async function getProviderUsageMap() {
+  const p = getStoragePaths();
+  const raw = await readJsonFile(p.providerUsageFile, {});
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+export async function recordPersistentProviderUsage(
+  providerId,
+  { ok = true, latencyMs = 0, estTokens = 300, estCostUsd = 0, lastStatus = '', lastError = '' } = {}
+) {
+  if (!providerId) return null;
+  const p = getStoragePaths();
+  const map = await getProviderUsageMap();
+  const today = todayKey();
+  const prev = map[providerId] || {
+    calls: 0,
+    todayCalls: 0,
+    successes: 0,
+    errors: 0,
+    totalTokens: 0,
+    todayTokens: 0,
+    avgLatencyMs: 0,
+    estimatedCostUsd: 0,
+    usageDate: today,
+    lastStatus: 'untested',
+    lastError: '',
+    lastUsedAt: null
+  };
+  const sameDay = prev.usageDate === today;
+  const nextCalls = (prev.calls || 0) + 1;
+  const nextTodayCalls = (sameDay ? prev.todayCalls || 0 : 0) + 1;
+  const tokens = Math.max(0, Math.round(Number(estTokens) || 0));
+  const nextTotalTokens = (prev.totalTokens || 0) + (ok ? tokens : 0);
+  const nextTodayTokens = (sameDay ? prev.todayTokens || 0 : 0) + (ok ? tokens : 0);
+  const nextAvgLatency =
+    ok && latencyMs > 0
+      ? prev.avgLatencyMs > 0
+        ? Math.round(prev.avgLatencyMs * 0.7 + latencyMs * 0.3)
+        : Math.round(latencyMs)
+      : prev.avgLatencyMs || 0;
+
+  map[providerId] = {
+    calls: nextCalls,
+    todayCalls: nextTodayCalls,
+    successes: (prev.successes || 0) + (ok ? 1 : 0),
+    errors: (prev.errors || 0) + (ok ? 0 : 1),
+    totalTokens: nextTotalTokens,
+    todayTokens: nextTodayTokens,
+    avgLatencyMs: nextAvgLatency,
+    estimatedCostUsd: Number(((prev.estimatedCostUsd || 0) + (ok ? Number(estCostUsd) || 0 : 0)).toFixed(6)),
+    usageDate: today,
+    lastStatus: lastStatus || (ok ? 'healthy' : 'error'),
+    lastError: ok ? '' : String(lastError || '').slice(0, 200),
+    lastUsedAt: new Date().toISOString()
+  };
+  await writeJsonAtomic(p.providerUsageFile, map);
+  return map[providerId];
+}
+
+export async function resetProviderUsage(adminUserId = null) {
+  const p = getStoragePaths();
+  await writeJsonAtomic(p.providerUsageFile, {});
+  if (adminUserId) {
+    await logSystemEvent({ actorUserId: adminUserId, action: 'provider_usage_reset' });
+  }
+}
+
+function defaultUserUsage(today) {
+  return {
+    aiEnabled: true,
+    dailyAiCallsLimit: 100,
+    dailyTokensLimit: 150000,
+    todayCalls: 0,
+    todayTokens: 0,
+    totalCalls: 0,
+    totalTokens: 0,
+    usageDate: today,
+    byProvider: {},
+    lastAiCallAt: null
+  };
+}
+
+function normalizeUserUsage(entry) {
+  const today = todayKey();
+  const base = defaultUserUsage(today);
+  const merged = { ...base, ...(entry || {}) };
+  if (merged.usageDate !== today) {
+    merged.todayCalls = 0;
+    merged.todayTokens = 0;
+    merged.usageDate = today;
+  }
+  return merged;
+}
+
+export async function getUserUsageMap() {
+  const p = getStoragePaths();
+  const raw = await readJsonFile(p.userUsageFile, {});
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    for (const [uid, entry] of Object.entries(raw)) {
+      out[uid] = normalizeUserUsage(entry);
+    }
+  }
+  return out;
+}
+
+export async function getUserUsageRecord(userId) {
+  const map = await getUserUsageMap();
+  return normalizeUserUsage(map[userId]);
+}
+
+export async function checkUserAiQuota(userId) {
+  if (!userId) return { allowed: true, usage: defaultUserUsage(todayKey()) };
+  const u = await getUserUsageRecord(userId);
+  if (u.aiEnabled === false) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Die KI-Nutzung für dein Konto wurde vom Administrator pausiert.',
+      usage: u
+    };
+  }
+  if (u.dailyAiCallsLimit > 0 && u.todayCalls >= u.dailyAiCallsLimit) {
+    return {
+      allowed: false,
+      status: 429,
+      error: `Tageslimit erreicht (${u.todayCalls} / ${u.dailyAiCallsLimit} KI-Anfragen heute). Bitte morgen erneut versuchen oder den Administrator kontaktieren.`,
+      usage: u
+    };
+  }
+  if (u.dailyTokensLimit > 0 && u.todayTokens >= u.dailyTokensLimit) {
+    return {
+      allowed: false,
+      status: 429,
+      error: `Tägliches Token-Kontingent erreicht (${u.todayTokens} / ${u.dailyTokensLimit} Tokens heute).`,
+      usage: u
+    };
+  }
+  return { allowed: true, usage: u };
+}
+
+export async function recordUserAiUsage(userId, { calls = 1, tokens = 300, providerId = '' } = {}) {
+  if (!userId) return null;
+  const p = getStoragePaths();
+  const map = await getUserUsageMap();
+  const cur = normalizeUserUsage(map[userId]);
+  const addCalls = Math.max(0, Math.round(Number(calls) || 1));
+  const addTokens = Math.max(0, Math.round(Number(tokens) || 0));
+  const byProvider = { ...(cur.byProvider || {}) };
+  if (providerId) {
+    byProvider[providerId] = (byProvider[providerId] || 0) + addCalls;
+  }
+  map[userId] = {
+    ...cur,
+    todayCalls: cur.todayCalls + addCalls,
+    todayTokens: cur.todayTokens + addTokens,
+    totalCalls: cur.totalCalls + addCalls,
+    totalTokens: cur.totalTokens + addTokens,
+    byProvider,
+    lastAiCallAt: new Date().toISOString()
+  };
+  await writeJsonAtomic(p.userUsageFile, map);
+  return map[userId];
+}
+
+export async function updateUserUsageLimits(userId, patch = {}, adminUserId = null) {
+  if (!userId) return null;
+  const p = getStoragePaths();
+  const map = await getUserUsageMap();
+  const cur = normalizeUserUsage(map[userId]);
+  const next = {
+    ...cur,
+    ...(typeof patch.aiEnabled === 'boolean' ? { aiEnabled: patch.aiEnabled } : {}),
+    ...(patch.dailyAiCallsLimit !== undefined
+      ? { dailyAiCallsLimit: Math.max(0, Math.min(100000, Number(patch.dailyAiCallsLimit) || 0)) }
+      : {}),
+    ...(patch.dailyTokensLimit !== undefined
+      ? { dailyTokensLimit: Math.max(0, Math.min(50000000, Number(patch.dailyTokensLimit) || 0)) }
+      : {}),
+    ...(patch.resetToday ? { todayCalls: 0, todayTokens: 0, usageDate: todayKey() } : {})
+  };
+  map[userId] = next;
+  await writeJsonAtomic(p.userUsageFile, map);
+  if (adminUserId) {
+    await logSystemEvent({
+      actorUserId: adminUserId,
+      action: 'user_usage_limits_updated',
+      targetId: userId,
+      metadata: {
+        aiEnabled: next.aiEnabled,
+        dailyAiCallsLimit: next.dailyAiCallsLimit,
+        dailyTokensLimit: next.dailyTokensLimit,
+        resetToday: Boolean(patch.resetToday)
+      }
+    });
+  }
+  return next;
 }

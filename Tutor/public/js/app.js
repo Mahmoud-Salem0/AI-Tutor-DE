@@ -11,7 +11,14 @@
 
 import { LEARNING_MODULES } from './data/modules-data.js';
 import { LIVE_LEARNING_MODES, CONVERSATION_SCENARIOS } from './data/scenarios-data.js';
-import { PLACEMENT_QUESTIONS, PERIODIC_ASSESSMENT, calculateCefrFromScore } from './data/assessment-data.js';
+import {
+  ASSESSMENT_QUESTION_BANK,
+  QUESTION_TYPE_META,
+  buildVersatileExam,
+  gradeQuestionAnswer,
+  prepareQuestionInstance,
+  calculateCefrFromScore
+} from './data/assessment-data.js';
 import { PHRASE_TRANSLATIONS } from './data/vocab-and-dictionary.js';
 import {
   loadState,
@@ -73,13 +80,163 @@ let selectedVoiceName = '';
 let srsIndex = 0;
 let srsFlipped = false;
 let srsLevelFilter = 'ALL';
-let placementAnswers = {};
-let periodicAnswers = {};
+let myUsageQuota = null;
+let examState = {
+  mode: 'placement',
+  targetLevel: 'ALL',
+  skillFocus: 'ALL',
+  count: 8,
+  showTrilingual: true,
+  questions: [],
+  answers: {},
+  currentIndex: 0,
+  graded: false,
+  results: null,
+  showTranscript: {},
+  aiLoading: false,
+  aiError: ''
+};
 let lastTranslationResult = null;
 let liveSession = null;
 let deferredInstallPrompt = null;
 let liveElapsedSec = 0;
 let liveTimerId = null;
+
+function loadSeenExamIds() {
+  try {
+    const raw = localStorage.getItem('deutschmeister_seen_exam_ids_v1');
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function markSeenExamIds(ids) {
+  try {
+    const existing = new Set(loadSeenExamIds());
+    (ids || []).forEach((id) => {
+      if (id && !String(id).startsWith('ai_')) existing.add(id);
+    });
+    const arr = Array.from(existing);
+    if (arr.length >= ASSESSMENT_QUESTION_BANK.length) {
+      localStorage.setItem('deutschmeister_seen_exam_ids_v1', JSON.stringify(arr.slice(-10)));
+    } else {
+      localStorage.setItem('deutschmeister_seen_exam_ids_v1', JSON.stringify(arr));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function startFreshExam() {
+  const seenIds = loadSeenExamIds();
+  examState.questions = buildVersatileExam({
+    mode: examState.mode === 'placement' ? 'placement' : 'practice',
+    targetLevel: examState.targetLevel,
+    count: examState.mode === 'placement' ? 12 : examState.count,
+    skillFocus: examState.skillFocus,
+    seenIds
+  });
+  examState.answers = {};
+  examState.currentIndex = 0;
+  examState.graded = false;
+  examState.results = null;
+  examState.showTranscript = {};
+  examState.aiError = '';
+}
+
+async function generateAiFreshExam() {
+  examState.aiLoading = true;
+  examState.aiError = '';
+  examState.graded = false;
+  examState.results = null;
+  renderView();
+  try {
+    const lv = examState.targetLevel === 'ALL' ? appState.level || 'B1' : examState.targetLevel;
+    const focus = examState.skillFocus === 'ALL' ? 'alle Aufgabentypen (choice, cloze, reorder, error_fix, reading, listening)' : examState.skillFocus;
+    const res = await fetch('/api/tutor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        mode: 'exam-generate',
+        level: lv,
+        message: `Erstelle ${Math.min(examState.count || 6, 8)} abwechslungsreiche, authentische Deutsch-Prüfungsaufgaben auf Niveau ${lv} (Fokus: ${focus}) mit englischer und arabischer Übersetzung/Erklärung.`
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    const rawText = String(data.reply || data.text || '').trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(rawText);
+    const list = Array.isArray(parsed.questions) ? parsed.questions : [];
+    if (!list.length) throw new Error('Keine gültigen Aufgaben erhalten.');
+    examState.questions = list.map((item, idx) =>
+      prepareQuestionInstance({
+        id: item.id || `ai_${Date.now()}_${idx}`,
+        type: QUESTION_TYPE_META[item.type] ? item.type : 'choice',
+        level: item.level || lv,
+        skill: item.skill || 'Grammatik',
+        promptDe: item.promptDe || '',
+        promptEn: item.promptEn || '',
+        promptAr: item.promptAr || '',
+        passageDe: item.passageDe || '',
+        faultySentenceDe: item.faultySentenceDe || '',
+        audioTextDe: item.audioTextDe || '',
+        hintDe: item.hintDe || '',
+        options: Array.isArray(item.options) ? item.options : undefined,
+        correctIndex: typeof item.correctIndex === 'number' ? item.correctIndex : 0,
+        acceptedAnswers: Array.isArray(item.acceptedAnswers) ? item.acceptedAnswers : undefined,
+        tokens: Array.isArray(item.tokens) ? item.tokens : undefined,
+        acceptedSentences: Array.isArray(item.acceptedSentences) ? item.acceptedSentences : undefined,
+        displayAnswer: item.displayAnswer || '',
+        explanationDe: item.explanationDe || '',
+        explanationEn: item.explanationEn || '',
+        explanationAr: item.explanationAr || '',
+        source: item.source || 'KI-Prüfungsgenerator (Goethe/telc/Duden)'
+      })
+    );
+    examState.answers = {};
+    examState.currentIndex = 0;
+    examState.showTranscript = {};
+    fetchMyUsageQuota();
+    showToast(`${examState.questions.length} brandneue KI-Aufgaben erstellt!`);
+  } catch (err) {
+    examState.aiError = `KI-Test konnte nicht erstellt werden (${err.message}). Kuratierter Pool wird als Fallback geladen.`;
+    examState.mode = 'practice';
+    startFreshExam();
+  } finally {
+    examState.aiLoading = false;
+    renderView();
+  }
+}
+
+async function fetchMyUsageQuota() {
+  try {
+    const v2 = getV2State();
+    if (!v2?.user) return;
+    const res = await fetch('/api/usage/me', { credentials: 'include' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.usage) {
+      myUsageQuota = data.usage;
+      const el = document.getElementById('dash-quota-line');
+      if (el) {
+        el.textContent =
+          myUsageQuota.aiEnabled === false
+            ? '⏸ KI pausiert (Admin)'
+            : myUsageQuota.dailyAiCallsLimit > 0
+              ? `⚡ KI heute: ${myUsageQuota.todayCalls} / ${myUsageQuota.dailyAiCallsLimit}`
+              : `⚡ KI heute: ${myUsageQuota.todayCalls} (Unbegrenzt)`;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 function formatTimer(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
@@ -330,9 +487,17 @@ function renderDashboard(container) {
         <div class="muted">${completedCount} Übungen · ${appState.conversationHistory.length} Gespräche</div>
       </div>
       <div class="card">
-        <div class="muted">Wortschatz &amp; Korrekturen</div>
+        <div class="muted">Wortschatz &amp; KI-Kontingent</div>
         <div class="kpi-value">${dueSrsCount} fällig</div>
-        <div class="muted">${appState.revisionQueue.length} offene Korrekturen</div>
+        <div class="muted" id="dash-quota-line">${
+          myUsageQuota
+            ? myUsageQuota.aiEnabled === false
+              ? '⏸ KI pausiert (Admin)'
+              : myUsageQuota.dailyAiCallsLimit > 0
+                ? `⚡ KI heute: ${myUsageQuota.todayCalls} / ${myUsageQuota.dailyAiCallsLimit}`
+                : `⚡ KI heute: ${myUsageQuota.todayCalls} (Unbegrenzt)`
+            : `${appState.revisionQueue.length} offene Korrekturen`
+        }</div>
       </div>
     </div>
 
@@ -444,6 +609,7 @@ function renderDashboard(container) {
   `;
 
   container.querySelector('#dash-hero-live')?.addEventListener('click', () => setActiveNav('tutor'));
+  fetchMyUsageQuota();
   container.querySelector('#dash-goal-save')?.addEventListener('click', () => {
     const val = container.querySelector('#dash-goal-input')?.value.trim();
     if (val) {
@@ -1532,75 +1698,339 @@ function renderSrs(container) {
    6. CEFR PLACEMENT TEST, PERIODIC ASSESSMENT & REVISION QUEUE VIEW
    ========================================================================== */
 function renderAssessment(container) {
+  if (!examState.questions.length && !examState.aiLoading) {
+    startFreshExam();
+  }
+
+  const seenCount = loadSeenExamIds().length;
+  const totalBank = ASSESSMENT_QUESTION_BANK.length;
+  const q = examState.questions[examState.currentIndex];
+  const totalQ = examState.questions.length;
+  const answeredCount = examState.questions.filter((item) => {
+    const ans = examState.answers[item.id];
+    if (item.type === 'reorder') return Array.isArray(ans) && ans.length > 0;
+    if (item.type === 'cloze') return typeof ans === 'string' && ans.trim().length > 0;
+    return typeof ans === 'number' && ans >= 0;
+  }).length;
+
+  const modeTabsHtml = `
+    <div class="exam-toolbar" style="margin-bottom:12px;">
+      <button type="button" class="btn btn-sm ${examState.mode === 'placement' ? 'btn-primary' : 'btn-outline'} exam-mode-btn" data-mode="placement">
+        🎯 CEFR Einstufung (A1–C2)
+      </button>
+      <button type="button" class="btn btn-sm ${examState.mode === 'practice' ? 'btn-primary' : 'btn-outline'} exam-mode-btn" data-mode="practice">
+        🧩 Vielseitiges Training
+      </button>
+      <button type="button" class="btn btn-sm ${examState.mode === 'ai_fresh' ? 'btn-accent' : 'btn-outline'} exam-mode-btn" data-mode="ai_fresh">
+        ✨ KI-Frischtest (Unbegrenzt)
+      </button>
+      <button type="button" class="btn btn-sm ${examState.showTrilingual ? 'btn-primary' : 'btn-outline'}" id="btn-toggle-trilingual" style="margin-left:auto;">
+        🌐 EN / العربية Hilfe: ${examState.showTrilingual ? 'An' : 'Aus'}
+      </button>
+    </div>
+  `;
+
+  const configBarHtml = `
+    <div class="exam-config-row" style="margin-bottom:14px;">
+      ${
+        examState.mode !== 'placement'
+          ? `
+        <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+          <span>Niveau:</span>
+          <select id="exam-level-select" style="width:auto; padding:5px 8px;">
+            <option value="ALL" ${examState.targetLevel === 'ALL' ? 'selected' : ''}>Alle (A1–C2)</option>
+            ${['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
+              .map((lv) => `<option value="${lv}" ${examState.targetLevel === lv ? 'selected' : ''}>${lv}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+          <span>Fokus:</span>
+          <select id="exam-skill-select" style="width:auto; padding:5px 8px;">
+            <option value="ALL" ${examState.skillFocus === 'ALL' ? 'selected' : ''}>Alle 6 Aufgabentypen</option>
+            <option value="Grammatik" ${examState.skillFocus === 'Grammatik' ? 'selected' : ''}>Grammatik</option>
+            <option value="Wortschatz" ${examState.skillFocus === 'Wortschatz' ? 'selected' : ''}>Wortschatz</option>
+            <option value="Satzbau" ${examState.skillFocus === 'Satzbau' ? 'selected' : ''}>Satzbau &amp; Lückentext</option>
+            <option value="LesenHören" ${examState.skillFocus === 'LesenHören' ? 'selected' : ''}>Lesen &amp; Hören</option>
+            <option value="Pragmatik" ${examState.skillFocus === 'Pragmatik' ? 'selected' : ''}>Pragmatik &amp; Stil</option>
+          </select>
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; font-size:0.86rem;">
+          <span>Fragen:</span>
+          <select id="exam-count-select" style="width:auto; padding:5px 8px;">
+            ${[6, 8, 10, 12]
+              .map((n) => `<option value="${n}" ${examState.count === n ? 'selected' : ''}>${n}</option>`)
+              .join('')}
+          </select>
+        </label>`
+          : `<span class="muted" style="font-size:0.85rem;">Adaptive Mischung über A1–C2 (2 ungesehene Aufgaben pro Niveau, gemischte Aufgabentypen).</span>`
+      }
+      <button type="button" class="btn btn-sm btn-outline" id="btn-new-exam-round">
+        ${examState.mode === 'ai_fresh' ? '✨ Neuen KI-Test generieren' : '🔀 Neue Fragenrunde'}
+      </button>
+      <span class="badge" title="Bereits gesehene Fragen werden zuletzt wiederholt">
+        Pool: ${Math.min(seenCount, totalBank)}/${totalBank} gesehen
+      </span>
+    </div>
+  `;
+
+  let bodyHtml = '';
+  if (examState.aiLoading) {
+    bodyHtml = `
+      <div style="padding:36px 16px; text-align:center;">
+        <div style="font-size:1.8rem; margin-bottom:8px;">✨</div>
+        <strong>Erstelle brandneuen Goethe/telc/Duden-Test mit DE / EN / العربية-Lösungen…</strong>
+        <p class="muted" style="margin-top:6px;">Frische Aufgaben werden live von der KI generiert (kein Recycling).</p>
+      </div>
+    `;
+  } else if (examState.graded && examState.results) {
+    const { score, total, pct, newLevel, bySkill, rows } = examState.results;
+    const wrongRows = rows.filter((r) => !r.ok);
+    bodyHtml = `
+      <div class="correction-card" style="border-left-color:${pct >= 70 ? 'var(--success)' : 'var(--accent)'}; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <div style="font-size:1.1rem; font-weight:700;">
+              Ergebnis: ${score} / ${total} richtig (${pct}%)
+              ${examState.mode === 'placement' ? ` → CEFR-Niveau: <span style="color:var(--primary);">${esc(newLevel)}</span>` : ''}
+            </div>
+            <div class="muted" style="margin-top:4px;">
+              ${pct >= 85 ? 'Hervorragende Leistung! Bereit für die nächste Schwierigkeitsstufe.' : pct >= 60 ? 'Solide Basis — wiederhole die markierten Fehler für nachhaltigen Fortschritt.' : 'Gute Standortbestimmung — nutze die DE/EN/AR-Erklärungen und starte eine neue Runde.'}
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${wrongRows.length > 0 ? `<button type="button" class="btn btn-sm btn-accent" id="btn-retry-wrong">🔁 Nur ${wrongRows.length} Fehler wiederholen</button>` : ''}
+            <button type="button" class="btn btn-sm btn-primary" id="btn-next-fresh-round">🔀 Nächste frische Runde</button>
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:12px;">
+          ${Object.entries(bySkill)
+            .map(
+              ([sk, st]) => `
+            <span class="badge ${st.ok === st.total ? 'badge-success' : ''}">
+              ${esc(sk)}: ${st.ok}/${st.total}
+            </span>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:10px; max-height:520px; overflow-y:auto; padding-right:4px;">
+        ${rows
+          .map(({ q: item, ok, correctDisplay, userDisplay }, idx) => {
+            const meta = QUESTION_TYPE_META[item.type] || { icon: '📝', labelDe: item.type };
+            return `
+            <div style="padding:12px; border:1px solid ${ok ? 'var(--success)' : 'var(--danger, #e11d48)'}; border-radius:10px; background:var(--surface);">
+              <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <strong>${ok ? '✅' : '❌'} ${idx + 1}. ${esc(item.promptDe)}</strong>
+                <span class="badge">${meta.icon} ${esc(meta.labelDe)} · ${esc(item.level)} · ${esc(item.skill)}</span>
+              </div>
+              <div style="font-size:0.88rem; margin-bottom:4px;">
+                <strong>Deine Antwort:</strong> <span class="${ok ? 'corr-fix' : ''}">${esc(userDisplay)}</span>
+                ${!ok ? ` · <strong>Richtig:</strong> <span class="corr-fix">${esc(correctDisplay)}</span>` : ''}
+              </div>
+              <div class="muted" style="font-size:0.86rem;">${esc(item.explanationDe)}</div>
+              ${
+                item.explanationEn || item.explanationAr
+                  ? `
+                <div class="exam-trilingual-box" style="margin-top:6px;">
+                  ${item.explanationEn ? `<div><strong>EN:</strong> ${esc(item.explanationEn)}</div>` : ''}
+                  ${item.explanationAr ? `<div class="exam-trilingual-ar" dir="rtl" lang="ar"><strong>العربية:</strong> ${esc(item.explanationAr)}</div>` : ''}
+                </div>`
+                  : ''
+              }
+              <div class="muted" style="font-size:0.76rem; margin-top:4px;">📚 Quelle: ${esc(item.source || 'Goethe-Institut / Duden')}</div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+    `;
+  } else if (q) {
+    const meta = QUESTION_TYPE_META[q.type] || { icon: '📝', labelDe: q.type };
+    const userAns = examState.answers[q.id];
+    const progressPct = totalQ > 0 ? Math.round(((examState.currentIndex + 1) / totalQ) * 100) : 0;
+
+    let interactiveHtml = '';
+    if (q.type === 'cloze') {
+      const val = typeof userAns === 'string' ? userAns : '';
+      interactiveHtml = `
+        <div style="margin-top:10px;">
+          ${q.hintDe ? `<div class="muted" style="font-size:0.84rem; margin-bottom:6px;">💡 Hinweis: ${esc(q.hintDe)}</div>` : ''}
+          <input type="text" id="exam-cloze-input" value="${esc(val)}" placeholder="Deutsche Antwort eingeben…" autocomplete="off" style="width:100%; font-size:1rem; padding:10px 12px;" />
+          <div class="umlaut-bar">
+            ${['ä', 'ö', 'ü', 'ß', 'Ä', 'Ö', 'Ü']
+              .map((ch) => `<button type="button" class="btn btn-sm btn-outline exam-umlaut-btn" data-char="${ch}">${ch}</button>`)
+              .join('')}
+          </div>
+        </div>
+      `;
+    } else if (q.type === 'reorder') {
+      const chosen = Array.isArray(userAns) ? userAns : [];
+      const sourceTokens = Array.isArray(q.scrambledTokens) ? q.scrambledTokens : q.tokens || [];
+      const chosenCountMap = {};
+      chosen.forEach((tok) => {
+        chosenCountMap[tok] = (chosenCountMap[tok] || 0) + 1;
+      });
+      const usedTracker = {};
+      const remaining = [];
+      sourceTokens.forEach((tok, idx) => {
+        usedTracker[tok] = (usedTracker[tok] || 0) + 1;
+        if (usedTracker[tok] > (chosenCountMap[tok] || 0)) {
+          remaining.push({ tok, idx });
+        }
+      });
+
+      interactiveHtml = `
+        <div style="margin-top:10px;">
+          <div class="muted" style="font-size:0.82rem; margin-bottom:4px;">Dein Satz (antippen zum Entfernen):</div>
+          <div class="reorder-tray" id="exam-reorder-selected">
+            ${
+              chosen.length === 0
+                ? `<span class="muted" style="font-size:0.85rem;">Tippe unten die Wörter in der richtigen Reihenfolge an…</span>`
+                : chosen
+                    .map(
+                      (tok, idx) =>
+                        `<button type="button" class="word-chip selected exam-chip-remove" data-idx="${idx}">${esc(tok)}</button>`
+                    )
+                    .join('')
+            }
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+            ${remaining
+              .map(
+                ({ tok }) =>
+                  `<button type="button" class="word-chip exam-chip-add" data-tok="${esc(tok)}">${esc(tok)}</button>`
+              )
+              .join('')}
+          </div>
+          ${chosen.length > 0 ? `<button type="button" class="btn btn-sm btn-outline" id="exam-reorder-clear" style="margin-top:8px;">↺ Satz zurücksetzen</button>` : ''}
+        </div>
+      `;
+    } else {
+      interactiveHtml = `
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:6px;">
+          ${(q.options || [])
+            .map(
+              (opt, oIdx) => `
+            <button type="button" class="quiz-option exam-opt-btn"
+                    style="${userAns === oIdx ? 'border-color:var(--primary); background:var(--primary-soft); font-weight:600;' : ''}"
+                    data-idx="${oIdx}">
+              ${esc(opt)}
+            </button>`
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    bodyHtml = `
+      <div class="exam-progress-track" style="margin-bottom:10px;">
+        <div class="exam-progress-fill" style="width:${progressPct}%;"></div>
+      </div>
+
+      <div class="exam-step-dots" style="margin-bottom:14px;">
+        ${examState.questions
+          .map((item, idx) => {
+            const ans = examState.answers[item.id];
+            const done =
+              item.type === 'reorder'
+                ? Array.isArray(ans) && ans.length > 0
+                : item.type === 'cloze'
+                  ? typeof ans === 'string' && ans.trim().length > 0
+                  : typeof ans === 'number' && ans >= 0;
+            return `<button type="button" class="exam-step-dot ${idx === examState.currentIndex ? 'current' : ''} ${done ? 'answered' : ''}" data-step="${idx}">${idx + 1}</button>`;
+          })
+          .join('')}
+      </div>
+
+      <div style="padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <span class="badge badge-accent">${meta.icon} ${esc(meta.labelDe)}</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <span class="badge">${esc(q.level)}</span>
+            <span class="badge">${esc(q.skill)}</span>
+            <span class="muted" style="font-size:0.78rem; align-self:center;">📚 ${esc(q.source || 'Goethe-Institut / Duden')}</span>
+          </div>
+        </div>
+
+        ${q.passageDe ? `<div class="exam-passage">${esc(q.passageDe).replace(/\n/g, '<br>')}</div>` : ''}
+        ${q.faultySentenceDe ? `<div class="exam-faulty">⚠️ Fehlerhafter Satz: „${esc(q.faultySentenceDe)}“</div>` : ''}
+        ${
+          q.audioTextDe
+            ? `
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+            <button type="button" class="btn btn-sm btn-accent" id="exam-play-normal">▶ Anhören (Normal)</button>
+            <button type="button" class="btn btn-sm btn-outline" id="exam-play-slow">🐢 Langsam (0.75×)</button>
+            <button type="button" class="btn btn-sm btn-outline" id="exam-toggle-transcript">
+              ${examState.showTranscript[q.id] ? '🙈 Transkript ausblenden' : '📄 Transkript anzeigen'}
+            </button>
+          </div>
+          ${examState.showTranscript[q.id] ? `<div class="exam-passage" style="font-size:0.88rem;">${esc(q.audioTextDe)}</div>` : ''}`
+            : ''
+        }
+
+        <div style="font-weight:700; font-size:1.02rem; line-height:1.45;">
+          ${examState.currentIndex + 1}. ${esc(q.promptDe)}
+        </div>
+
+        ${
+          examState.showTrilingual && (q.promptEn || q.promptAr)
+            ? `
+          <div class="exam-trilingual-box">
+            ${q.promptEn ? `<div><strong>EN:</strong> ${esc(q.promptEn)}</div>` : ''}
+            ${q.promptAr ? `<div class="exam-trilingual-ar" dir="rtl" lang="ar"><strong>العربية:</strong> ${esc(q.promptAr)}</div>` : ''}
+          </div>`
+            : ''
+        }
+
+        ${interactiveHtml}
+      </div>
+
+      <div style="margin-top:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline" id="btn-exam-prev" ${examState.currentIndex === 0 ? 'disabled' : ''}>← Zurück</button>
+        <span class="muted" style="font-size:0.86rem;">${answeredCount} / ${totalQ} beantwortet</span>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${
+            examState.currentIndex < totalQ - 1
+              ? `<button type="button" class="btn btn-primary" id="btn-exam-next">Weiter →</button>`
+              : ''
+          }
+          <button type="button" class="btn ${examState.currentIndex === totalQ - 1 ? 'btn-primary' : 'btn-accent'}" id="btn-exam-grade">
+            ✅ Prüfung auswerten (${answeredCount}/${totalQ})
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   container.innerHTML = `
     ${renderAnalyticsV2Html()}
-    <div class="grid-2" style="margin-bottom:16px;">
+    <div class="grid-2" style="margin-bottom:16px; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.85fr);">
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">🎯 CEFR Einstufungstest (A1–C2)</h2>
-          <span class="badge">${PLACEMENT_QUESTIONS.length} Aufgaben</span>
+          <h2 class="card-title">🎓 Vielseitiges Prüfungsstudio (Goethe · telc · ÖSD · Duden)</h2>
+          <span class="badge">${totalBank} kuratierte Aufgaben + ∞ KI</span>
         </div>
-        <p class="muted" style="margin-top:0;">
-          Beantworte alle 12 Fragen, um dein präzises CEFR-Niveau (A1–C2) zu bestimmen.
-        </p>
-        <div style="display:flex; flex-direction:column; gap:12px; max-height:520px; overflow-y:auto; padding-right:4px;">
-          ${PLACEMENT_QUESTIONS.map(
-            (q, i) => `
-            <div style="padding:12px; border:1px solid var(--border); border-radius:10px;">
-              <div style="display:flex; justify-content:space-between; gap:6px;">
-                <strong>${i + 1}. ${esc(q.promptDe)}</strong>
-                <span class="badge">${esc(q.level)} · ${esc(q.skill)}</span>
-              </div>
-              ${q.options
-                .map(
-                  (opt, oIdx) => `
-                <button class="quiz-option pl-opt"
-                        style="${placementAnswers[q.id] === oIdx ? 'border-color:var(--primary); background:var(--primary-soft); font-weight:600;' : ''}"
-                        data-qid="${esc(q.id)}" data-idx="${oIdx}">
-                  ${esc(opt)}
-                </button>`
-                )
-                .join('')}
-            </div>`
-          ).join('')}
-        </div>
-        <div style="margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-          <button class="btn btn-primary" id="btn-grade-placement">Einstufungstest auswerten</button>
-          <span class="muted">${Object.keys(placementAnswers).length} / ${PLACEMENT_QUESTIONS.length} beantwortet</span>
-        </div>
-        <div id="placement-result" style="margin-top:12px;"></div>
+        ${modeTabsHtml}
+        ${configBarHtml}
+        ${examState.aiError ? `<div class="correction-card" style="margin-bottom:12px;">⚠️ ${esc(examState.aiError)}</div>` : ''}
+        ${bodyHtml}
       </section>
 
       <div style="display:flex; flex-direction:column; gap:16px;">
         <section class="card">
           <div class="card-header">
-            <h2 class="card-title">📝 ${esc(PERIODIC_ASSESSMENT.titleDe)}</h2>
-            <span class="badge badge-accent">Multi-Skill</span>
+            <h2 class="card-title">📚 Vertrauenswürdige Quellen</h2>
+            <span class="badge">DE · EN · العربية</span>
           </div>
-          <p class="muted" style="margin-top:0;">${esc(PERIODIC_ASSESSMENT.descriptionDe)}</p>
-          <div style="display:flex; flex-direction:column; gap:10px; max-height:360px; overflow-y:auto;">
-            ${PERIODIC_ASSESSMENT.questions
-              .map(
-                (q, i) => `
-              <div style="padding:10px; border:1px solid var(--border); border-radius:10px;">
-                <strong>${i + 1}. [${esc(q.skill)}] ${esc(q.promptDe)}</strong>
-                ${q.audioTextDe ? `<button class="btn btn-sm btn-accent pa-play-audio" data-audio="${esc(q.audioTextDe)}" style="margin-top:6px;">▶ Durchsage anhören</button>` : ''}
-                ${q.options
-                  .map(
-                    (opt, oIdx) => `
-                  <button class="quiz-option pa-opt"
-                          style="${periodicAnswers[q.id] === oIdx ? 'border-color:var(--primary); background:var(--primary-soft); font-weight:600;' : ''}"
-                          data-qid="${esc(q.id)}" data-idx="${oIdx}">
-                    ${esc(opt)}
-                  </button>`
-                  )
-                  .join('')}
-              </div>`
-              )
+          <p class="muted" style="margin-top:0; font-size:0.86rem;">
+            Alle Prüfungsaufgaben orientieren sich an anerkannten DaF-Referenzen (Goethe-Institut, telc, ÖSD, TestDaF, Duden, IDS grammis &amp; DW Learn German) und bieten präzise Erklärungen auf Deutsch, Englisch und Arabisch.
+          </p>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${Object.values(QUESTION_TYPE_META)
+              .map((m) => `<span class="badge">${m.icon} ${esc(m.labelDe)}</span>`)
               .join('')}
           </div>
-          <button class="btn btn-accent" id="btn-grade-periodic" style="margin-top:12px;">Zwischenprüfung auswerten</button>
-          <div id="periodic-result" style="margin-top:10px;"></div>
         </section>
 
         <section class="card">
@@ -1618,6 +2048,11 @@ function renderAssessment(container) {
                   <div><strong>${esc(item.promptDe)}</strong></div>
                   <div><strong>Richtige Lösung:</strong> <span class="corr-fix">${esc(item.correctAnswer)}</span></div>
                   <div class="muted">${esc(item.explanationDe)}</div>
+                  ${
+                    item.explanationAr
+                      ? `<div class="exam-trilingual-ar" dir="rtl" lang="ar" style="font-size:0.82rem; margin-top:4px;">${esc(item.explanationAr)}</div>`
+                      : ''
+                  }
                   <button class="btn btn-sm btn-outline rev-done" data-id="${esc(item.id)}" style="margin-top:6px;">✅ Verstanden &amp; abhaken</button>
                 </div>`
                   )
@@ -1628,88 +2063,216 @@ function renderAssessment(container) {
     </div>
   `;
 
-  container.querySelectorAll('.pl-opt').forEach((btn) => {
+  // Mode switching
+  container.querySelectorAll('.exam-mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      placementAnswers[btn.dataset.qid] = Number(btn.dataset.idx);
+      const nextMode = btn.dataset.mode;
+      examState.mode = nextMode;
+      examState.aiError = '';
+      if (nextMode === 'ai_fresh') {
+        generateAiFreshExam();
+      } else {
+        startFreshExam();
+        renderView();
+      }
+    });
+  });
+
+  container.querySelector('#btn-toggle-trilingual')?.addEventListener('click', () => {
+    examState.showTrilingual = !examState.showTrilingual;
+    renderView();
+  });
+
+  container.querySelector('#exam-level-select')?.addEventListener('change', (e) => {
+    examState.targetLevel = e.target.value;
+    if (examState.mode !== 'ai_fresh') {
+      startFreshExam();
+      renderView();
+    }
+  });
+
+  container.querySelector('#exam-skill-select')?.addEventListener('change', (e) => {
+    examState.skillFocus = e.target.value;
+    if (examState.mode !== 'ai_fresh') {
+      startFreshExam();
+      renderView();
+    }
+  });
+
+  container.querySelector('#exam-count-select')?.addEventListener('change', (e) => {
+    examState.count = Number(e.target.value) || 8;
+    if (examState.mode !== 'ai_fresh') {
+      startFreshExam();
+      renderView();
+    }
+  });
+
+  container.querySelector('#btn-new-exam-round')?.addEventListener('click', () => {
+    if (examState.mode === 'ai_fresh') {
+      generateAiFreshExam();
+    } else {
+      startFreshExam();
+      showToast('Neue, nicht wiederholte Fragenrunde geladen!');
+      renderView();
+    }
+  });
+
+  // Step dots
+  container.querySelectorAll('.exam-step-dot').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      examState.currentIndex = Number(btn.dataset.step) || 0;
       renderView();
     });
   });
 
-  container.querySelector('#btn-grade-placement')?.addEventListener('click', () => {
+  // Multiple-choice / reading / listening / error_fix options
+  container.querySelectorAll('.exam-opt-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!q) return;
+      examState.answers[q.id] = Number(btn.dataset.idx);
+      renderView();
+    });
+  });
+
+  // Cloze input & umlaut buttons
+  const clozeInput = container.querySelector('#exam-cloze-input');
+  if (clozeInput && q) {
+    clozeInput.addEventListener('input', (e) => {
+      examState.answers[q.id] = e.target.value;
+    });
+    container.querySelectorAll('.exam-umlaut-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = btn.dataset.char || '';
+        const start = clozeInput.selectionStart ?? clozeInput.value.length;
+        const end = clozeInput.selectionEnd ?? clozeInput.value.length;
+        clozeInput.value = clozeInput.value.slice(0, start) + ch + clozeInput.value.slice(end);
+        examState.answers[q.id] = clozeInput.value;
+        clozeInput.focus();
+        clozeInput.setSelectionRange(start + ch.length, start + ch.length);
+      });
+    });
+  }
+
+  // Reorder chips
+  container.querySelectorAll('.exam-chip-add').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!q) return;
+      const cur = Array.isArray(examState.answers[q.id]) ? [...examState.answers[q.id]] : [];
+      cur.push(btn.dataset.tok);
+      examState.answers[q.id] = cur;
+      renderView();
+    });
+  });
+  container.querySelectorAll('.exam-chip-remove').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!q) return;
+      const idx = Number(btn.dataset.idx);
+      const cur = Array.isArray(examState.answers[q.id]) ? [...examState.answers[q.id]] : [];
+      cur.splice(idx, 1);
+      examState.answers[q.id] = cur;
+      renderView();
+    });
+  });
+  container.querySelector('#exam-reorder-clear')?.addEventListener('click', () => {
+    if (!q) return;
+    examState.answers[q.id] = [];
+    renderView();
+  });
+
+  // Listening audio controls
+  container.querySelector('#exam-play-normal')?.addEventListener('click', () => {
+    if (q?.audioTextDe) speakGerman(q.audioTextDe, appState.speechRate || 1.0, selectedVoiceName);
+  });
+  container.querySelector('#exam-play-slow')?.addEventListener('click', () => {
+    if (q?.audioTextDe) speakGerman(q.audioTextDe, 0.75, selectedVoiceName);
+  });
+  container.querySelector('#exam-toggle-transcript')?.addEventListener('click', () => {
+    if (!q) return;
+    examState.showTranscript[q.id] = !examState.showTranscript[q.id];
+    renderView();
+  });
+
+  // Navigation
+  container.querySelector('#btn-exam-prev')?.addEventListener('click', () => {
+    if (examState.currentIndex > 0) {
+      examState.currentIndex -= 1;
+      renderView();
+    }
+  });
+  container.querySelector('#btn-exam-next')?.addEventListener('click', () => {
+    if (examState.currentIndex < examState.questions.length - 1) {
+      examState.currentIndex += 1;
+      renderView();
+    }
+  });
+
+  // Grading
+  container.querySelector('#btn-exam-grade')?.addEventListener('click', () => {
     let score = 0;
-    const details = PLACEMENT_QUESTIONS.map((q) => {
-      const ok = placementAnswers[q.id] === q.correctIndex;
-      if (ok) score += 1;
-      else {
+    const bySkill = {};
+    const rows = examState.questions.map((item) => {
+      const graded = gradeQuestionAnswer(item, examState.answers[item.id]);
+      if (!bySkill[item.skill]) bySkill[item.skill] = { ok: 0, total: 0 };
+      bySkill[item.skill].total += 1;
+      if (graded.ok) {
+        score += 1;
+        bySkill[item.skill].ok += 1;
+      } else {
         addToRevisionQueue({
-          id: q.id,
-          promptDe: q.promptDe,
-          correctAnswer: q.options[q.correctIndex],
-          explanationDe: q.explanationDe,
-          skill: q.skill
+          id: item.id,
+          promptDe: item.promptDe,
+          correctAnswer: graded.correctDisplay,
+          explanationDe: item.explanationDe,
+          explanationAr: item.explanationAr || '',
+          skill: item.skill
         });
       }
-      return { q, ok };
+      return { q: item, ...graded };
     });
 
-    const newLevel = calculateCefrFromScore(score, PLACEMENT_QUESTIONS.length);
-    appState.level = newLevel;
-    appState.placementDone = true;
-    saveState();
-    const levelSelect = document.getElementById('select-level');
-    if (levelSelect) levelSelect.value = newLevel;
-    recordSkillProgress('Prüfung', 6, 30);
+    const total = examState.questions.length;
+    const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+    const newLevel = calculateCefrFromScore(score, total);
 
-    const out = container.querySelector('#placement-result');
-    if (out) {
-      out.innerHTML = `
-        <div class="correction-card" style="border-left-color:var(--success);">
-          <strong>Ergebnis: ${score} / ${PLACEMENT_QUESTIONS.length} Punkte → CEFR-Niveau: ${esc(newLevel)}</strong>
-          <details style="margin-top:8px;">
-            <summary style="cursor:pointer; font-weight:600;">Lösungsschlüssel &amp; Erklärungen anzeigen</summary>
-            ${details
-              .map(
-                ({ q, ok }) => `
-              <div style="margin-top:8px; padding-top:6px; border-top:1px solid var(--border);">
-                <div>${ok ? '✅' : '❌'} <strong>${esc(q.promptDe)}</strong> → <em>${esc(q.options[q.correctIndex])}</em></div>
-                <div class="muted">${esc(q.explanationDe)} (${esc(q.source)})</div>
-              </div>`
-              )
-              .join('')}
-          </details>
-        </div>`;
+    markSeenExamIds(examState.questions.map((item) => item.id));
+
+    if (examState.mode === 'placement') {
+      appState.level = newLevel;
+      appState.placementDone = true;
+      saveState();
+      const levelSelect = document.getElementById('select-level');
+      if (levelSelect) levelSelect.value = newLevel;
+      showToast(`Einstufung abgeschlossen: Niveau ${newLevel} (${pct}%)!`);
+    } else {
+      showToast(`Prüfung ausgewertet: ${score}/${total} richtig (${pct}%)!`);
     }
-    showToast(`Einstufung abgeschlossen: Niveau ${newLevel}!`);
+    recordSkillProgress('Prüfung', pct >= 70 ? 6 : 3, 25);
+
+    examState.graded = true;
+    examState.results = { score, total, pct, newLevel, bySkill, rows };
+    renderView();
   });
 
-  container.querySelectorAll('.pa-play-audio').forEach((btn) => {
-    btn.addEventListener('click', () => speakGerman(btn.dataset.audio, appState.speechRate, selectedVoiceName));
+  container.querySelector('#btn-retry-wrong')?.addEventListener('click', () => {
+    const wrongQs = (examState.results?.rows || [])
+      .filter((r) => !r.ok)
+      .map((r) => prepareQuestionInstance(r.q));
+    if (wrongQs.length === 0) return;
+    examState.questions = wrongQs;
+    examState.answers = {};
+    examState.currentIndex = 0;
+    examState.graded = false;
+    examState.results = null;
+    examState.showTranscript = {};
+    renderView();
   });
-  container.querySelectorAll('.pa-opt').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      periodicAnswers[btn.dataset.qid] = Number(btn.dataset.idx);
+
+  container.querySelector('#btn-next-fresh-round')?.addEventListener('click', () => {
+    if (examState.mode === 'ai_fresh') {
+      generateAiFreshExam();
+    } else {
+      startFreshExam();
       renderView();
-    });
-  });
-  container.querySelector('#btn-grade-periodic')?.addEventListener('click', () => {
-    let score = 0;
-    const rows = PERIODIC_ASSESSMENT.questions.map((q) => {
-      const ok = periodicAnswers[q.id] === q.correctIndex;
-      if (ok) score += 1;
-      return { q, ok };
-    });
-    recordSkillProgress('Prüfung', score >= 4 ? 6 : 2, 25);
-    const out = container.querySelector('#periodic-result');
-    if (out) {
-      out.innerHTML = `
-        <div class="correction-card" style="border-left-color:var(--accent);">
-          <strong>Zwischenprüfung: ${score} / ${PERIODIC_ASSESSMENT.questions.length} richtig (${Math.round((score / PERIODIC_ASSESSMENT.questions.length) * 100)}%)</strong>
-          ${rows
-            .map(
-              ({ q, ok }) => `<div style="margin-top:6px;">${ok ? '✅' : '❌'} <strong>[${esc(q.skill)}]</strong> <em>${esc(q.options[q.correctIndex])}</em> — ${esc(q.explanationDe)}</div>`
-            )
-            .join('')}
-        </div>`;
     }
   });
 
@@ -1725,8 +2288,12 @@ function renderAssessment(container) {
   container.querySelector('#btn-reset-progress')?.addEventListener('click', () => {
     resetState();
     Object.assign(appState, loadState());
-    placementAnswers = {};
-    periodicAnswers = {};
+    try {
+      localStorage.removeItem('deutschmeister_seen_exam_ids_v1');
+    } catch {
+      /* ignore */
+    }
+    startFreshExam();
     showToast('Lernfortschritt zurückgesetzt.');
     renderView();
   });

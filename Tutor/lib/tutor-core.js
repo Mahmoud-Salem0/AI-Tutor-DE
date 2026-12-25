@@ -66,6 +66,16 @@ export function buildSystemInstruction({
     ].join(' ');
   }
 
+  if (mode === 'exam-generate') {
+    return [
+      `You are a certified German DaF exam author (Goethe-Institut, telc, ÖSD, TestDaF, Duden, IDS grammis) creating fresh, non-repetitive CEFR ${level} test questions.`,
+      'Produce versatile, authentic German exam items mixing these types: "choice" (4 options + correctIndex), "cloze" (fill-in-the-blank with acceptedAnswers + displayAnswer + hintDe), "reorder" (word-order builder with tokens array + acceptedSentences + displayAnswer), "error_fix" (faultySentenceDe + 4 options + correctIndex), and "reading" (passageDe + 4 options + correctIndex).',
+      'Every single question MUST have accurate, idiomatic German (De), English (En), and Arabic (Ar) prompts and explanations, plus an authentic source citation (e.g., "Goethe-Institut / Duden"). Never repeat standard textbook clichés.',
+      'Return ONLY valid JSON (no markdown fences) with exact shape:',
+      '{ "questions": [ { "id": string, "type": "choice"|"cloze"|"reorder"|"error_fix"|"reading", "level": "A1"|"A2"|"B1"|"B2"|"C1"|"C2", "skill": "Grammatik"|"Wortschatz"|"Lesen"|"Schreiben"|"Pragmatik", "passageDe": string, "faultySentenceDe": string, "promptDe": string, "promptEn": string, "promptAr": string, "options": string[], "correctIndex": number, "hintDe": string, "acceptedAnswers": string[], "tokens": string[], "acceptedSentences": string[], "displayAnswer": string, "explanationDe": string, "explanationEn": string, "explanationAr": string, "source": string } ] }'
+    ].join(' ');
+  }
+
   const continuityBlock = learnerProfile?.continuityContext
     ? `USER MEMORY & CONTINUITY CONTEXT (use naturally, never quote mechanically or pretend to remember unstated facts):\n${learnerProfile.continuityContext}`
     : '';

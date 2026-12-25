@@ -1,3 +1,5 @@
+import { authenticateRequest } from '../lib/auth.js';
+import { checkUserAiQuota, recordPersistentProviderUsage, recordUserAiUsage } from '../lib/storage.js';
 import { checkRateLimit, getBackendCapabilities, handleTutorRequest } from '../lib/tutor-core.js';
 
 export default async function handler(req, res) {
@@ -17,6 +19,48 @@ export default async function handler(req, res) {
     return res.status(429).json({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' });
   }
 
+  // Enforce per-user AI quota when authenticated
+  let authUserId = null;
+  try {
+    const auth = await authenticateRequest(req, process.env);
+    if (auth?.user?.id) {
+      authUserId = auth.user.id;
+      const quota = await checkUserAiQuota(authUserId);
+      if (!quota.allowed) {
+        return res.status(quota.status || 429).json({
+          mode: 'quota_exceeded',
+          error: quota.error,
+          usage: quota.usage
+        });
+      }
+    }
+  } catch {
+    // Non-blocking fallback for unauthenticated requests
+  }
+
+  const started = Date.now();
   const result = await handleTutorRequest(req.body, process.env);
+  const latencyMs = Date.now() - started;
+
+  // Persist provider & user usage telemetry
+  if (result?.body?.provider) {
+    const ok = result.status >= 200 && result.status < 300 && result.body.mode === 'live-ai';
+    const estTokens = Math.max(
+      180,
+      Math.ceil((JSON.stringify(req.body?.message || '').length + JSON.stringify(result.body?.data || '').length) / 4)
+    );
+    await Promise.allSettled([
+      recordPersistentProviderUsage(result.body.provider, {
+        ok,
+        latencyMs,
+        estTokens,
+        estCostUsd: (estTokens / 1000) * (result.body.provider === 'openai' ? 0.0004 : 0.00025),
+        lastStatus: ok ? 'healthy' : 'error',
+        lastError: ok ? '' : result.body?.error || ''
+      }),
+      authUserId && ok ? recordUserAiUsage(authUserId, { calls: 1, tokens: estTokens, providerId: result.body.provider }) : Promise.resolve()
+    ]);
+  }
+
   return res.status(result.status).json(result.body);
 }

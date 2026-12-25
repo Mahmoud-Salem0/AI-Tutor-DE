@@ -10,6 +10,7 @@
     { "source": "/api/reports/:path*", "destination": "/api/v2" },
     { "source": "/api/feedback", "destination": "/api/v2" },
     { "source": "/api/tutor-routed", "destination": "/api/v2" },
+    { "source": "/api/usage/:path*", "destination": "/api/v2" },
     { "source": "/api/users/:path*", "destination": "/api/v2" },
     { "source": "/api/admin/:path*", "destination": "/api/v2" }
   ],

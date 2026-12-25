@@ -13,7 +13,14 @@
  * 4. Availability & circuit-breaker reliability
  * 5. Cost efficiency
  */
-import { getProviderConfigsRaw, logErrorEvent, logProviderEvent, saveProviderConfigsRaw } from './storage.js';
+import {
+  getProviderConfigsRaw,
+  getProviderUsageMap,
+  logErrorEvent,
+  logProviderEvent,
+  recordPersistentProviderUsage,
+  saveProviderConfigsRaw
+} from './storage.js';
 
 export const DEFAULT_PROVIDERS = [
   {
@@ -230,8 +237,9 @@ function getTelemetry(providerId) {
 }
 
 export async function getProviderRegistry(env = process.env) {
-  const saved = await getProviderConfigsRaw();
+  const [saved, persistedUsage] = await Promise.all([getProviderConfigsRaw(), getProviderUsageMap()]);
   const overrides = new Map((Array.isArray(saved) ? saved : []).map((p) => [p.id, p]));
+  const today = new Date().toISOString().slice(0, 10);
 
   return DEFAULT_PROVIDERS.map((def) => {
     const ov = overrides.get(def.id) || {};
@@ -240,9 +248,20 @@ export async function getProviderRegistry(env = process.env) {
       def.id === 'self_hosted'
         ? Boolean(String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim())
         : Boolean(String(env[def.envKey] || '').trim());
-    const t = getTelemetry(def.id);
-    const errorRate = t.calls > 0 ? Number(((t.errors / t.calls) * 100).toFixed(1)) : 0;
-    const inCooldown = Date.now() < t.cooldownUntil;
+    const memT = getTelemetry(def.id);
+    const dbT = persistedUsage?.[def.id] || null;
+    const calls = Math.max(memT.calls, dbT?.calls || 0);
+    const successes = Math.max(memT.successes, dbT?.successes || 0);
+    const errors = Math.max(memT.errors, dbT?.errors || 0);
+    const todayCalls = dbT && dbT.usageDate === today ? dbT.todayCalls || 0 : memT.calls;
+    const totalTokens = dbT?.totalTokens || 0;
+    const todayTokens = dbT && dbT.usageDate === today ? dbT.todayTokens || 0 : 0;
+    const avgLatencyMs = Math.round(memT.avgLatencyMs || dbT?.avgLatencyMs || 0);
+    const estimatedCostUsd = Number(Math.max(memT.estimatedCostUsd, dbT?.estimatedCostUsd || 0).toFixed(5));
+    const errorRate = calls > 0 ? Number(((errors / calls) * 100).toFixed(1)) : 0;
+    const inCooldown = Date.now() < memT.cooldownUntil;
+    const lastStatus = memT.calls > 0 ? memT.lastStatus : dbT?.lastStatus || 'untested';
+    const lastError = memT.calls > 0 ? memT.lastError : dbT?.lastError || '';
 
     return {
       ...merged,
@@ -251,14 +270,18 @@ export async function getProviderRegistry(env = process.env) {
       available: Boolean(merged.enabled && hasCredential && !inCooldown),
       inCooldown,
       telemetry: {
-        calls: t.calls,
-        successes: t.successes,
-        errors: t.errors,
+        calls,
+        todayCalls,
+        successes,
+        errors,
+        totalTokens,
+        todayTokens,
         errorRate,
-        avgLatencyMs: Math.round(t.avgLatencyMs),
-        estimatedCostUsd: Number(t.estimatedCostUsd.toFixed(5)),
-        lastStatus: hasCredential ? (inCooldown ? 'rate_limited_or_down' : t.lastStatus) : 'unconfigured',
-        lastError: t.lastError
+        avgLatencyMs,
+        estimatedCostUsd,
+        lastUsedAt: dbT?.lastUsedAt || null,
+        lastStatus: hasCredential ? (inCooldown ? 'rate_limited_or_down' : lastStatus) : 'unconfigured',
+        lastError
       }
     };
   });
@@ -325,6 +348,16 @@ function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300,
     // 30-min cooldown for unfunded/billing-blocked providers; 60s cooldown for transient 429/5xx
     t.cooldownUntil = Date.now() + (isBillingOrQuota ? 30 * 60_000 : 60_000);
   }
+
+  const estCostUsd = ok ? (estTokens / 1000) * (provider.estCostPer1kUsd || 0) : 0;
+  recordPersistentProviderUsage(provider.id, {
+    ok,
+    latencyMs,
+    estTokens,
+    estCostUsd,
+    lastStatus: t.lastStatus,
+    lastError: ok ? '' : t.lastError
+  }).catch(() => {});
 
   logProviderEvent({
     providerId: provider.id,

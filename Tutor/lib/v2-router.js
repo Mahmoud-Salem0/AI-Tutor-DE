@@ -21,18 +21,25 @@ import {
   updateUserByAdminOrSelf
 } from './auth.js';
 import {
+  checkUserAiQuota,
   createUserBackup,
   ensureStorageInitialized,
   getAllUsers,
   getImprovements,
   getPolicies,
   getStoragePaths,
+  getUserUsageMap,
+  getUserUsageRecord,
   listUserRecords,
   logErrorEvent,
   logSystemEvent,
   readRecentJsonl,
+  recordPersistentProviderUsage,
+  recordUserAiUsage,
+  resetProviderUsage,
   updateImprovementStatus,
-  updatePolicies
+  updatePolicies,
+  updateUserUsageLimits
 } from './storage.js';
 import {
   buildContinuityContext,
@@ -337,7 +344,37 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         return true;
       }
 
+      if (pathname === '/api/usage/me' && method === 'GET') {
+        const quota = await checkUserAiQuota(auth.user.id);
+        sendJson(res, 200, { allowed: quota.allowed, error: quota.error || '', usage: quota.usage });
+        return true;
+      }
+
+      if (pathname === '/api/usage/track' && method === 'POST') {
+        const providerId = String(body.providerId || 'gemini').trim().slice(0, 40);
+        const estTokens = Math.max(50, Math.min(20000, Number(body.estTokens) || 280));
+        const latencyMs = Math.max(0, Math.min(60000, Number(body.latencyMs) || 0));
+        const ok = body.ok !== false;
+        const [userUsage] = await Promise.all([
+          ok ? recordUserAiUsage(auth.user.id, { calls: 1, tokens: estTokens, providerId }) : getUserUsageRecord(auth.user.id),
+          recordPersistentProviderUsage(providerId, {
+            ok,
+            latencyMs,
+            estTokens,
+            estCostUsd: (estTokens / 1000) * (providerId === 'openai' ? 0.0004 : 0.00025),
+            lastStatus: ok ? 'healthy' : 'error'
+          })
+        ]);
+        sendJson(res, 200, { ok: true, usage: userUsage });
+        return true;
+      }
+
       if (pathname === '/api/tutor-routed' && method === 'POST') {
+        const quota = await checkUserAiQuota(auth.user.id);
+        if (!quota.allowed) {
+          sendJson(res, quota.status || 429, { mode: 'quota_exceeded', error: quota.error, usage: quota.usage });
+          return true;
+        }
         const memory = await getUserMemory(auth.user.id, auth.user);
         const continuity = buildContinuityContext(memory, auth.user);
         const systemPrompt = buildSystemInstruction({
@@ -372,6 +409,8 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           sendJson(res, routed.status, { mode: 'error', error: routed.error, attempts: routed.attempts });
           return true;
         }
+        const estTokens = Math.max(120, Math.ceil((systemPrompt.length + String(routed.text || '').length) / 4));
+        await recordUserAiUsage(auth.user.id, { calls: 1, tokens: estTokens, providerId: routed.providerId });
         sendJson(res, 200, {
           mode: 'live-ai',
           provider: routed.providerId,
@@ -401,13 +440,15 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/admin/overview' && method === 'GET') {
-        const users = (await getAllUsers()).map(sanitizeUser);
+        const [rawUsers, userUsageMap] = await Promise.all([getAllUsers(), getUserUsageMap()]);
+        const users = rawUsers.map(sanitizeUser);
         const enrichedUsers = await Promise.all(
           users.map(async (u) => {
             const mem = await getUserMemory(u.id, u);
             const reps = await listUserRecords(u.id, 'sessionReports', 5);
             return {
               ...u,
+              usage: userUsageMap[u.id] || (await getUserUsageRecord(u.id)),
               sessionsCompleted: mem.progressAndAchievements?.sessionsCompleted || 0,
               lastEstimatedCefr: mem.progressAndAchievements?.lastEstimatedCefr || u.cefrLevel,
               weaknessCount: Object.keys(mem.grammarWeaknesses || {}).length,
@@ -417,6 +458,18 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           })
         );
         const providers = await getProviderRegistry(env);
+        const aiUsageSummary = providers.reduce(
+          (acc, p) => {
+            acc.todayCalls += p.telemetry?.todayCalls || 0;
+            acc.totalCalls += p.telemetry?.calls || 0;
+            acc.todayTokens += p.telemetry?.todayTokens || 0;
+            acc.totalTokens += p.telemetry?.totalTokens || 0;
+            acc.totalCostUsd += p.telemetry?.estimatedCostUsd || 0;
+            return acc;
+          },
+          { todayCalls: 0, totalCalls: 0, todayTokens: 0, totalTokens: 0, totalCostUsd: 0 }
+        );
+        aiUsageSummary.totalCostUsd = Number(aiUsageSummary.totalCostUsd.toFixed(5));
         const paths = getStoragePaths();
         const [errors, auditLogs, improvements, policies] = await Promise.all([
           readRecentJsonl(paths.errorLogs, 40),
@@ -427,8 +480,10 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         sendJson(res, 200, {
           userCount: enrichedUsers.length,
           activeUserCount: enrichedUsers.filter((u) => u.active).length,
+          aiUsageSummary,
           users: enrichedUsers,
           providers,
+          recentErrors: errors,
           errors,
           auditLogs,
           improvements,
@@ -438,7 +493,13 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/admin/users' && method === 'GET') {
-        const users = (await getAllUsers()).map(sanitizeUser);
+        const [rawUsers, userUsageMap] = await Promise.all([getAllUsers(), getUserUsageMap()]);
+        const users = await Promise.all(
+          rawUsers.map(sanitizeUser).map(async (u) => ({
+            ...u,
+            usage: userUsageMap[u.id] || (await getUserUsageRecord(u.id))
+          }))
+        );
         sendJson(res, 200, { users });
         return true;
       }
@@ -459,7 +520,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         return true;
       }
 
-      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup|\/reset-code)?$/);
+      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup|\/reset-code|\/usage)?$/);
       if (userMatch) {
         const targetId = userMatch[1];
         if ((userMatch[2] === '/inspect' || !userMatch[2]) && method === 'GET') {
@@ -469,9 +530,12 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
             sendJson(res, 404, { error: 'Benutzer nicht gefunden.' });
             return true;
           }
-          const memory = await getUserMemory(targetId, target);
-          const reports = await listUserRecords(targetId, 'sessionReports', 20);
-          sendJson(res, 200, { user: sanitizeUser(target), memory, reports });
+          const [memory, reports, usage] = await Promise.all([
+            getUserMemory(targetId, target),
+            listUserRecords(targetId, 'sessionReports', 20),
+            getUserUsageRecord(targetId)
+          ]);
+          sendJson(res, 200, { user: sanitizeUser(target), memory, reports, usage });
           return true;
         }
         if (userMatch[2] === '/backup' && method === 'POST') {
@@ -490,6 +554,11 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           sendJson(res, out.status, out);
           return true;
         }
+        if (userMatch[2] === '/usage' && method === 'PATCH') {
+          const updatedUsage = await updateUserUsageLimits(targetId, body, auth.user.id);
+          sendJson(res, 200, { ok: true, usage: updatedUsage });
+          return true;
+        }
         if (!userMatch[2] && method === 'PATCH') {
           const out = await updateUserByAdminOrSelf({
             targetUserId: targetId,
@@ -504,6 +573,12 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       if (pathname === '/api/admin/providers' && method === 'GET') {
         const providers = await getProviderRegistry(env);
         sendJson(res, 200, { providers });
+        return true;
+      }
+
+      if (pathname === '/api/admin/providers/reset-usage' && method === 'POST') {
+        await resetProviderUsage(auth.user.id);
+        sendJson(res, 200, { ok: true });
         return true;
       }
 

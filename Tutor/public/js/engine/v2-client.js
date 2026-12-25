@@ -759,19 +759,21 @@ export async function renderAdminDashboard(container) {
   const providers = provRes.json?.providers || [];
   const improvements = impRes.json?.improvements || [];
   const policies = polRes.json?.policies || {};
+  const aiSum = ov.aiUsageSummary || { todayCalls: 0, totalCalls: 0, todayTokens: 0, totalTokens: 0, totalCostUsd: 0 };
+  const totalProvCalls = Math.max(1, providers.reduce((s, p) => s + (p.telemetry?.calls || 0), 0));
 
   container.innerHTML = `
     <div class="grid-4" style="margin-bottom:16px;">
       <div class="card"><div class="muted">Benutzerkonten</div><div class="kpi-value">${ov.userCount ?? users.length}</div><div class="muted">${ov.activeUserCount ?? users.filter((u) => u.active).length} aktiv</div></div>
       <div class="card"><div class="muted">KI-Anbieter</div><div class="kpi-value">${providers.filter((p) => p.configured).length} / ${providers.length}</div><div class="muted">konfiguriert</div></div>
-      <div class="card"><div class="muted">Verbesserungen</div><div class="kpi-value">${improvements.filter((i) => (i.validationStatus || i.status) === 'pending_review').length}</div><div class="muted">offene Vorschläge</div></div>
-      <div class="card"><div class="muted">Registrierung</div><div class="kpi-value" style="font-size:1.1rem;">${policies.registrationMode === 'open' ? 'Offen' : 'Nur Admin'}</div><div class="muted">Aufbewahrung: ${policies.conversationRetentionDays || policies.retentionDays || 365} Tage</div></div>
+      <div class="card"><div class="muted">KI-Nutzung (Heute / Gesamt)</div><div class="kpi-value">${aiSum.todayCalls} / ${aiSum.totalCalls}</div><div class="muted">${(aiSum.totalTokens || 0).toLocaleString('de-DE')} Tokens · ~$${Number(aiSum.totalCostUsd || 0).toFixed(4)}</div></div>
+      <div class="card"><div class="muted">Verbesserungen &amp; Modus</div><div class="kpi-value" style="font-size:1.1rem;">${improvements.filter((i) => (i.validationStatus || i.status) === 'pending_review').length} offen · ${policies.registrationMode === 'open' ? 'Offen' : 'Nur Admin'}</div><div class="muted">Aufbewahrung: ${policies.conversationRetentionDays || policies.retentionDays || 365} Tage</div></div>
     </div>
 
     <div class="card">
       <div class="admin-tabs" role="tablist">
-        <button type="button" class="auth-tab ${adminTab === 'users' ? 'active' : ''}" data-atab="users">👥 Benutzer (${users.length})</button>
-        <button type="button" class="auth-tab ${adminTab === 'providers' ? 'active' : ''}" data-atab="providers">🤖 KI-Provider (${providers.length})</button>
+        <button type="button" class="auth-tab ${adminTab === 'users' ? 'active' : ''}" data-atab="users">👥 Benutzer &amp; Kontingente (${users.length})</button>
+        <button type="button" class="auth-tab ${adminTab === 'providers' ? 'active' : ''}" data-atab="providers">🤖 KI-Provider &amp; Nutzung (${providers.length})</button>
         <button type="button" class="auth-tab ${adminTab === 'improvements' ? 'active' : ''}" data-atab="improvements">🛠️ Verbesserungen &amp; Logs</button>
         <button type="button" class="auth-tab ${adminTab === 'policies' ? 'active' : ''}" data-atab="policies">🛡️ Richtlinien &amp; Backup</button>
       </div>
@@ -790,29 +792,41 @@ export async function renderAdminDashboard(container) {
         </form>
         <div class="table-scroll">
           <table class="v2-table">
-            <thead><tr><th>Name</th><th>E-Mail</th><th>Rolle</th><th>CEFR</th><th>Status</th><th>Aktionen</th></tr></thead>
+            <thead><tr><th>Name</th><th>E-Mail / Rolle</th><th>CEFR</th><th>Status</th><th>KI-Nutzung &amp; Tageslimit (0 = ∞)</th><th>Aktionen</th></tr></thead>
             <tbody>
               ${users
-                .map(
-                  (u) => `
+                .map((u) => {
+                  const us = u.usage || { aiEnabled: true, dailyAiCallsLimit: 100, todayCalls: 0, totalCalls: 0, totalTokens: 0 };
+                  const pct = us.dailyAiCallsLimit > 0 ? Math.min(100, Math.round((us.todayCalls / us.dailyAiCallsLimit) * 100)) : 0;
+                  const barCls = pct >= 95 ? 'danger' : pct >= 75 ? 'warn' : '';
+                  return `
                 <tr>
                   <td><strong>${escV2(u.displayName || u.preferredName || u.name || u.email)}</strong></td>
-                  <td>${escV2(u.email)}</td>
-                  <td><span class="badge">${escV2(u.role)}</span></td>
+                  <td><div>${escV2(u.email)}</div><span class="badge" style="margin-top:3px;">${escV2(u.role)}</span></td>
                   <td>
                     <select class="au-level-sel" data-uid="${escV2(u.id)}">
                       ${['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((lv) => `<option value="${lv}" ${u.cefrLevel === lv ? 'selected' : ''}>${lv}</option>`).join('')}
                     </select>
                   </td>
                   <td><span class="badge ${u.active ? 'badge-accent' : 'badge-danger'}">${u.active ? 'Aktiv' : 'Deaktiviert'}</span></td>
+                  <td style="min-width:215px;">
+                    <div style="font-size:0.8rem;"><strong>${us.todayCalls}</strong> / ${us.dailyAiCallsLimit > 0 ? us.dailyAiCallsLimit : '∞'} heute · ${us.totalCalls} gesamt (${(us.totalTokens || 0).toLocaleString('de-DE')} Tok.)</div>
+                    <div class="usage-bar"><div class="usage-bar-fill ${barCls}" style="width:${us.dailyAiCallsLimit > 0 ? pct : 0}%;"></div></div>
+                    <div style="display:flex; gap:4px; align-items:center; margin-top:6px; flex-wrap:wrap;">
+                      <input type="number" class="admin-limit-input au-limit-inp" data-uid="${escV2(u.id)}" min="0" max="100000" value="${us.dailyAiCallsLimit}" title="Tageslimit (0 = unbegrenzt)" aria-label="Tageslimit" />
+                      <button type="button" class="btn btn-sm btn-primary au-save-limit" data-uid="${escV2(u.id)}" title="Limit speichern">💾</button>
+                      <button type="button" class="btn btn-sm ${us.aiEnabled !== false ? 'btn-outline' : 'btn-danger'} au-toggle-ai" data-uid="${escV2(u.id)}" data-ai="${us.aiEnabled !== false ? '1' : '0'}">${us.aiEnabled !== false ? '⚡ KI An' : '⏸ KI Aus'}</button>
+                      <button type="button" class="btn btn-sm btn-outline au-reset-today" data-uid="${escV2(u.id)}" title="Heutige Nutzung auf 0 setzen">↺ 0</button>
+                    </div>
+                  </td>
                   <td style="display:flex; gap:6px; flex-wrap:wrap;">
                     <button type="button" class="btn btn-sm btn-outline au-toggle" data-uid="${escV2(u.id)}" data-active="${u.active ? '1' : '0'}">${u.active ? 'Deaktivieren' : 'Aktivieren'}</button>
                     <button type="button" class="btn btn-sm btn-outline au-inspect" data-uid="${escV2(u.id)}">Profil</button>
                     <button type="button" class="btn btn-sm btn-outline au-backup" data-uid="${escV2(u.id)}">Backup</button>
                     <button type="button" class="btn btn-sm btn-outline au-reset-code" data-uid="${escV2(u.id)}">🔑 Reset-Code</button>
                   </td>
-                </tr>`
-                )
+                </tr>`;
+                })
                 .join('')}
             </tbody>
           </table>
@@ -820,29 +834,37 @@ export async function renderAdminDashboard(container) {
         <div id="admin-user-inspector" style="margin-top:12px;"></div>`
           : adminTab === 'providers'
             ? `
-        <p class="muted" style="margin:10px 0;">Routing-Priorität: 1) Deutsch-Qualität, 2) Latenz, 3) Kontexttreue, 4) Zuverlässigkeit (Circuit Breaker), 5) Kosten. API-Schlüssel werden ausschließlich serverseitig als Umgebungsvariablen gespeichert.</p>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0;">
+          <p class="muted" style="margin:0;">Persistente KI-Nutzung pro Anbieter (Heute / Gesamt, Tokens, Latenz &amp; geschätzte Kosten). API-Schlüssel bleiben serverseitig geschützt.</p>
+          <button type="button" id="ap-reset-usage" class="btn btn-sm btn-outline">🔄 Nutzungszähler zurücksetzen</button>
+        </div>
         <div class="table-scroll">
           <table class="v2-table">
-            <thead><tr><th>Anbieter</th><th>Region</th><th>Modell</th><th>Status</th><th>DE-Qualität</th><th>Ø Latenz</th><th>Fehler</th><th>Priorität</th><th>Aktionen</th></tr></thead>
+            <thead><tr><th>Anbieter</th><th>Modell</th><th>Status</th><th>Aufrufe (Heute / Gesamt)</th><th>Tokens</th><th>Ø Latenz</th><th>Fehler</th><th>Kosten</th><th>Aktionen</th></tr></thead>
             <tbody>
               ${providers
-                .map(
-                  (p) => `
+                .map((p) => {
+                  const t = p.telemetry || {};
+                  const sharePct = t.calls ? Math.round((t.calls / totalProvCalls) * 100) : 0;
+                  return `
                 <tr>
-                  <td><strong>${escV2(p.name)}</strong></td>
-                  <td>${escV2(p.region)}</td>
+                  <td><strong>${escV2(p.name)}</strong><div class="muted" style="font-size:0.74rem;">${escV2(p.region)} · Prio ${p.priority} · DE ${p.germanQualityScore ?? '—'}/100</div></td>
                   <td><code>${escV2(p.model)}</code></td>
                   <td><span class="badge ${p.configured && p.enabled ? 'badge-accent' : ''}">${p.configured ? (p.enabled ? 'Aktiv' : 'Deaktiviert') : 'Key fehlt'}</span></td>
-                  <td>${p.germanQualityScore ?? p.germanQuality ?? '—'}/100</td>
-                  <td>${p.telemetry?.avgLatencyMs ? `${p.telemetry.avgLatencyMs}ms` : '—'}</td>
-                  <td>${p.telemetry?.errorRate != null ? `${Math.round(p.telemetry.errorRate)}%` : '0%'}</td>
-                  <td>${p.priority}</td>
+                  <td style="min-width:135px;">
+                    <div><strong>${t.todayCalls || 0}</strong> / ${t.calls || 0} <span class="muted">(${sharePct}%)</span></div>
+                    <div class="usage-bar"><div class="usage-bar-fill" style="width:${sharePct}%;"></div></div>
+                  </td>
+                  <td>${(t.totalTokens || 0).toLocaleString('de-DE')}</td>
+                  <td>${t.avgLatencyMs ? `${t.avgLatencyMs}ms` : '—'}</td>
+                  <td>${t.errorRate != null ? `${Math.round(t.errorRate)}%` : '0%'}</td>
+                  <td>$${Number(t.estimatedCostUsd || 0).toFixed(4)}</td>
                   <td style="display:flex; gap:6px;">
                     <button type="button" class="btn btn-sm btn-outline ap-toggle" data-pid="${escV2(p.id)}" data-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? 'Aus' : 'An'}</button>
                     <button type="button" class="btn btn-sm btn-primary ap-test" data-pid="${escV2(p.id)}" ${!p.configured ? 'disabled title="Zuerst API-Key setzen"' : ''}>Test</button>
                   </td>
-                </tr>`
-                )
+                </tr>`;
+                })
                 .join('')}
             </tbody>
           </table>
@@ -972,6 +994,51 @@ export async function renderAdminDashboard(container) {
       const res = await apiJson(`/api/admin/users/${encodeURIComponent(btn.dataset.uid)}/backup`, { method: 'POST' });
       v2Callbacks.showToast?.(res.ok ? `✅ Backup erstellt (${res.json.backup?.fileName || res.json.backup?.filename || 'gespeichert'}).` : 'Backup fehlgeschlagen.');
     });
+  });
+
+  container.querySelectorAll('.au-save-limit').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const inp = container.querySelector(`.au-limit-inp[data-uid="${uid}"]`);
+      const dailyAiCallsLimit = Math.max(0, Number(inp?.value || 0));
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/usage`, {
+        method: 'PATCH',
+        body: JSON.stringify({ dailyAiCallsLimit })
+      });
+      v2Callbacks.showToast?.(res.ok ? `✅ Tageslimit auf ${dailyAiCallsLimit === 0 ? 'Unbegrenzt' : dailyAiCallsLimit} gesetzt.` : 'Fehler beim Speichern.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelectorAll('.au-toggle-ai').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const nextAi = btn.dataset.ai !== '1';
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/usage`, {
+        method: 'PATCH',
+        body: JSON.stringify({ aiEnabled: nextAi })
+      });
+      v2Callbacks.showToast?.(res.ok ? (nextAi ? '⚡ KI-Zugang aktiviert.' : '⏸ KI-Zugang pausiert.') : 'Fehler.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelectorAll('.au-reset-today').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/usage`, {
+        method: 'PATCH',
+        body: JSON.stringify({ resetToday: true })
+      });
+      v2Callbacks.showToast?.(res.ok ? '↺ Heutige Nutzung zurückgesetzt.' : 'Fehler.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelector('#ap-reset-usage')?.addEventListener('click', async () => {
+    const res = await apiJson('/api/admin/providers/reset-usage', { method: 'POST' });
+    v2Callbacks.showToast?.(res.ok ? '🔄 Provider-Nutzungszähler zurückgesetzt.' : 'Fehler.');
+    if (res.ok) renderAdminDashboard(container);
   });
 
   container.querySelectorAll('.au-reset-code').forEach((btn) => {
