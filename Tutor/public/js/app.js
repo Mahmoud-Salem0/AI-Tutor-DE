@@ -485,7 +485,7 @@ function ensureLiveSession() {
         } else if (state === 'paused') {
           orb.classList.add('live-paused');
           orb.textContent = '⏸';
-        } else if (state === 'thinking' || state === 'connecting') {
+        } else if (state === 'waiting') { orb.classList.add('live-paused'); orb.textContent = '⏳'; } else if (state === 'thinking' || state === 'connecting') {
           orb.textContent = '⏳';
         } else {
           orb.textContent = '🎙️';
@@ -498,7 +498,7 @@ function ensureLiveSession() {
       if (endBtn) endBtn.disabled = !liveSession.active;
       if (interruptBtn) interruptBtn.disabled = state !== 'speaking';
     },
-    onAudioLevel: (_rms, dataArray) => {
+    onMetrics: (m) => { const el = document.getElementById('live-latency-badge'); if (el && m) { el.textContent = '⚡ ' + (m.totalTimeToFirstAudioMs / 1000).toFixed(2) + 's'; el.title = 'EOT: ' + m.eotDelayMs + 'ms | TTFS: ' + m.ttfsMs + 'ms | TTS: ' + m.ttsFirstAudioMs + 'ms (' + m.audioMode + ')'; el.classList.remove('hidden'); } }, onAudioLevel: (_rms, dataArray) => {
       drawWaveform(document.getElementById('voice-waveform'), dataArray, liveSession.state);
     },
     onInterimTranscript: (txt) => {
@@ -686,8 +686,8 @@ function renderTutor(container) {
               <button type="button" id="btn-live-orb" class="voice-orb-btn" title="Live-Gespräch mit einem Klick starten">🎙️</button>
               <div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <strong style="font-size:1.05rem;">Live-Gesprächsmodus</strong>
-                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span>
+                  <strong style="font-size:1.05rem;">Live-Gesprächsmodus (Clara)</strong>
+                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span><span id="live-latency-badge" class="badge hidden">⚡ --s</span>
                 </div>
                 <div id="live-status-text" class="muted">Drücke den Mikrofon-Button einmal, um ein freihändiges Gespräch auf Deutsch zu starten.</div>
               </div>
@@ -726,7 +726,7 @@ function renderTutor(container) {
   `;
 
   updateChatDomOnly();
-  const session = ensureLiveSession();
+  drawWaveform(document.getElementById('voice-waveform'), new Uint8Array(128).fill(128), 'idle'); const session = ensureLiveSession();
 
   const syncSessionConfig = () => {
     const activeSc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
