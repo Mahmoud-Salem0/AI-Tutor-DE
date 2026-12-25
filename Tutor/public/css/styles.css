@@ -359,7 +359,15 @@ body.embed-mode .sidebar-footer {
   font-weight: 600;
 }
 
-select, input[type="text"], input[type="range"], textarea {
+select,
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="number"],
+input[type="search"],
+input[type="url"],
+input[type="range"],
+textarea {
   font-family: inherit;
   font-size: 0.92rem;
   color: var(--text);
@@ -367,6 +375,8 @@ select, input[type="text"], input[type="range"], textarea {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 9px 11px;
+  box-sizing: border-box;
+  max-width: 100%;
 }
 
 .control-group select {
@@ -431,6 +441,8 @@ select, input[type="text"], input[type="range"], textarea {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .card {
@@ -440,6 +452,8 @@ select, input[type="text"], input[type="range"], textarea {
   padding: 18px;
   box-shadow: var(--shadow-sm);
   min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .card-hero {

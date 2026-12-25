@@ -342,8 +342,8 @@ function renderDashboard(container) {
           <h2 class="card-title">Personalisierter Lernpfad &amp; Lernziel</h2>
           <span class="badge">Adaptiv · ${esc(appState.level)}</span>
         </div>
-        <div style="display:flex; gap:8px; margin-bottom:10px;">
-          <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1;" aria-label="Persönliches Lernziel" />
+        <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; align-items:center;">
+          <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1 1 260px; min-width:0; width:100%;" aria-label="Persönliches Lernziel" />
           <button class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
         </div>
         ${helpBlock(

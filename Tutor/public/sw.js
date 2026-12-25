@@ -1,5 +1,5 @@
 /* DeutschMeister AI — Service Worker (Offline App Shell + Network-Only Live API) */
-const CACHE_NAME = 'deutschmeister-shell-v2';
+const CACHE_NAME = 'deutschmeister-shell-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -7,6 +7,7 @@ const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/js/app.js',
+  '/js/engine/v2-client.js',
   '/js/engine/state.js',
   '/js/engine/live-voice.js',
   '/js/engine/speech.js',
@@ -46,7 +47,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static app shell & learning modules
+  // Network-first for HTML navigations so users immediately receive new deployments
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.ok && resp.type === 'basic') {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+          }
+          return resp;
+        })
+        .catch(async () => (await caches.match('/index.html')) || Response.error())
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets & learning modules
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       const cached = await cache.match(req);
@@ -65,9 +82,6 @@ self.addEventListener('fetch', (event) => {
       }
       const fresh = await networkFetch;
       if (fresh) return fresh;
-      if (req.mode === 'navigate') {
-        return (await cache.match('/index.html')) || Response.error();
-      }
       return Response.error();
     })
   );
