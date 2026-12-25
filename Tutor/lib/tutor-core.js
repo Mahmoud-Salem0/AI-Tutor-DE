@@ -100,7 +100,7 @@ function parseJsonSafely(rawText, mode) {
     if (mode === 'translate') {
       return { german: cleaned, translationEn: '', translationAr: '', wordByWord: [], grammarNotes: cleaned, sourceNote: 'Live-KI Antwort' };
     }
-    return { replyDe: cleaned || 'Entschuldigung, kannst du das bitte noch einmal auf Deutsch sagen?', replySupport: '', followUpDe: '', introducedVocab: [], corrections: [] };
+    const replyMatch = cleaned.match(/"replyDe"\s*:\s*"((?:[^"\]|\.)*)"/); const followUpMatch = cleaned.match(/"followUpDe"\s*:\s*"((?:[^"\]|\.)*)"/); const unescapeJson = (s) => { try { return JSON.parse('"' + s + '"'); } catch { return s; } }; const extractedReply = replyMatch ? unescapeJson(replyMatch[1]) : ''; const extractedFollowUp = followUpMatch ? unescapeJson(followUpMatch[1]) : ''; return { replyDe: extractedReply || 'Entschuldigung, kannst du das bitte noch einmal auf Deutsch sagen?', replySupport: '', followUpDe: extractedFollowUp, introducedVocab: [], corrections: [] };
   }
 }
 
@@ -219,7 +219,7 @@ export async function handleTutorRequest(payload, env = process.env) {
           contents,
           generationConfig: {
             temperature: mode === 'translate' ? 0.2 : 0.65,
-            maxOutputTokens: 700, responseMimeType: 'application/json'
+            maxOutputTokens: 4096, responseMimeType: 'application/json'
           }
         }
       });
