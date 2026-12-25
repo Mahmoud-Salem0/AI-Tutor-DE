@@ -38,6 +38,9 @@ export class LiveVoiceSession {
     this.abortController = null;
     this.ttsQueue = [];
     this.isSpeakingTts = false;
+    this.autoSpeak = true;
+    this._activeUtt = null;
+    this._ttsWatchdog = null;
 
     // WebRTC (OpenAI Realtime)
     this.pc = null;
@@ -64,7 +67,19 @@ export class LiveVoiceSession {
     Object.assign(this, cfg);
   }
 
+  primeAudio() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try { window.speechSynthesis.getVoices(); window.speechSynthesis.resume(); } catch {}
+  }
+
+  speakGreeting(text) {
+    if (!this.autoSpeak || !text) return;
+    this.primeAudio();
+    this._enqueueTts(text);
+  }
+
   async start(config = {}) {
+    this.primeAudio();
     this.updateConfig(config);
     if (this.active) return;
     this.active = true;
@@ -237,6 +252,9 @@ export class LiveVoiceSession {
       this.abortController.abort();
       this.abortController = null;
     }
+    clearTimeout(this._ttsWatchdog);
+    this._ttsWatchdog = null;
+    this._activeUtt = null;
     this.ttsQueue = [];
     this.isSpeakingTts = false;
     stopSpeaking();
@@ -320,6 +338,7 @@ export class LiveVoiceSession {
   }
 
   async submitTextTurn(text) {
+    this.primeAudio();
     const clean = String(text || '').trim();
     if (!clean) return;
     if (this.isSpeakingTts) this.interruptAiSpeech();
@@ -378,7 +397,10 @@ export class LiveVoiceSession {
               this.cb.onAssistantComplete?.(payload);
             } else if (eventType === 'error') {
               this.cb.onUnconfiguredOrError?.(payload);
-              this.setState('listening', 'Bereit (Live-KI-Schlüssel fehlt — lokale Grammatikprüfung aktiv)');
+              const statusText = payload?.configured === false
+                ? 'Bereit (Live-KI-Schlüssel fehlt — lokale Grammatikprüfung aktiv)'
+                : (payload?.error || 'KI-Verbindung unterbrochen.');
+              this.setState(this.active ? 'listening' : 'idle', statusText);
             }
           }
         }
@@ -396,30 +418,38 @@ export class LiveVoiceSession {
   }
 
   _enqueueTts(sentence) {
-    if (!sentence || this.paused) return;
+    if (!this.autoSpeak || !sentence || this.paused) return;
     this.ttsQueue.push(sentence);
     if (!this.isSpeakingTts) this._playNextTts();
   }
 
   _playNextTts() {
+    clearTimeout(this._ttsWatchdog);
+    this._ttsWatchdog = null;
     if (this.paused || this.ttsQueue.length === 0) {
+      this._activeUtt = null;
       this.isSpeakingTts = false;
       if (this.active && !this.paused) {
         this.setState('listening', 'Du bist dran — sprich einfach weiter!');
+      } else if (!this.active) {
+        this.setState('idle', 'Bereit.');
       }
       return;
     }
 
     const nextSentence = this.ttsQueue.shift();
     if (!('speechSynthesis' in window)) {
+      this._activeUtt = null;
       this.isSpeakingTts = false;
       return;
     }
 
+    try { window.speechSynthesis.resume(); } catch {}
     this.isSpeakingTts = true;
     this.setState('speaking', 'KI spricht — sprich einfach los, um zu unterbrechen.');
 
     const utt = new SpeechSynthesisUtterance(nextSentence);
+    this._activeUtt = utt;
     utt.lang = 'de-DE';
     utt.rate = this.speechRate;
     const voices = getGermanVoices();
@@ -429,8 +459,19 @@ export class LiveVoiceSession {
       voices[0];
     if (chosen) utt.voice = chosen;
 
-    utt.onend = () => this._playNextTts();
-    utt.onerror = () => this._playNextTts();
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(this._ttsWatchdog);
+      this._ttsWatchdog = null;
+      this._playNextTts();
+    };
+    const maxMs = Math.max(6000, Math.min(25000, nextSentence.length * 140));
+    this._ttsWatchdog = setTimeout(finish, maxMs);
+
+    utt.onend = finish;
+    utt.onerror = finish;
     window.speechSynthesis.speak(utt);
   }
 
