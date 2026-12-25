@@ -61,6 +61,52 @@ let placementAnswers = {};
 let periodicAnswers = {};
 let lastTranslationResult = null;
 let liveSession = null;
+let deferredInstallPrompt = null;
+let liveElapsedSec = 0;
+let liveTimerId = null;
+
+function formatTimer(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function updateLiveTimerBadge() {
+  const el = document.getElementById('live-timer-badge');
+  if (el) el.textContent = `⏱ ${formatTimer(liveElapsedSec)}`;
+}
+
+function syncLiveTimer(active, paused) {
+  if (!active) {
+    clearInterval(liveTimerId);
+    liveTimerId = null;
+    liveElapsedSec = 0;
+    updateLiveTimerBadge();
+    return;
+  }
+  if (paused) {
+    clearInterval(liveTimerId);
+    liveTimerId = null;
+    return;
+  }
+  if (!liveTimerId) {
+    liveTimerId = setInterval(() => {
+      liveElapsedSec += 1;
+      updateLiveTimerBadge();
+    }, 1000);
+  }
+}
+
+function applyAccessibilityPrefs() {
+  const scale = appState.fontScale || 'normal';
+  document.documentElement.setAttribute('data-font-scale', scale);
+  if (appState.reducedMotion) {
+    document.documentElement.setAttribute('data-reduced-motion', 'true');
+  } else {
+    document.documentElement.removeAttribute('data-reduced-motion');
+  }
+}
+
 
 function esc(str) {
   return String(str ?? '')
@@ -144,25 +190,36 @@ function getDirectTutorUrl() { try { const u = new URL(window.location.href); u.
   }
 }
 
+function closeMobileDrawer() {
+  document.getElementById('sidebar')?.classList.remove('open');
+  document.getElementById('sidebar-backdrop')?.classList.add('hidden');
+  document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', 'false');
+}
+
 function setActiveNav(view) {
   if (currentView === 'tutor' && view !== 'tutor' && liveSession?.active) {
     liveSession.stop();
+    syncLiveTimer(false, false);
   }
   currentView = view;
   document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.view === view);
+    const isAct = btn.dataset.view === view;
+    btn.classList.toggle('active', isAct);
+    if (isAct) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
   const titles = {
     dashboard: 'Lern-Dashboard',
-    tutor: 'Live KI-Sprachtutor (Echtzeit-Gespräch)',
-    translator: 'Übersetzer & Sprachhilfe (DE ↔ AR / EN)',
+    tutor: 'Live-Sprachtutor (Clara)',
+    translator: 'Übersetzer & Sprachhilfe',
     modules: '10 Interaktive Lernmodule',
-    srs: 'Wortschatz-Trainer (Spaced Repetition)',
-    assessment: 'Einstufungstest, Prüfung & Statistik'
+    srs: 'Wortschatz-Trainer (SRS)',
+    assessment: 'Prüfung & Statistik',
+    settings: 'Profil & Einstellungen'
   };
   const titleEl = document.getElementById('page-title');
   if (titleEl) titleEl.textContent = titles[view] || 'DeutschMeister AI';
-  document.getElementById('sidebar')?.classList.remove('open');
+  closeMobileDrawer();
   renderView();
 }
 
@@ -193,6 +250,7 @@ function renderView() {
   else if (currentView === 'modules') renderModules(container);
   else if (currentView === 'srs') renderSrs(container);
   else if (currentView === 'assessment') renderAssessment(container);
+  else if (currentView === 'settings') renderSettings(container);
 }
 
 /* ==========================================================================
@@ -205,13 +263,27 @@ function renderDashboard(container) {
   const avgSkill = Math.round(
     Object.values(appState.skills).reduce((a, b) => a + b, 0) / Object.values(appState.skills).length
   );
+  const nowTs = Date.now();
+  const dueSrsCount = getAllVocabCards().filter((c) => {
+    const meta = appState.srs[c.id];
+    return !meta || (meta.nextReview && meta.nextReview <= nowTs);
+  }).length;
 
   container.innerHTML = `
+    <div class="card card-hero" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
+      <div>
+        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Flaggschiff: Echtzeit-Sprachtutor</div>
+        <h2 class="card-title" style="font-size:1.15rem;">Starte jetzt eine echte Live-Deutschstunde mit Clara</h2>
+        <div class="muted">Freies Gespräch ohne Themenzwang, Echtzeit-Streaming, sofortige Unterbrechung &amp; Grammatik-Coaching.</div>
+      </div>
+      <button type="button" class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch starten</button>
+    </div>
+
     <div class="grid-4" style="margin-bottom:16px;">
       <div class="card">
-        <div class="muted">Aktuelles CEFR-Niveau</div>
+        <div class="muted">CEFR-Niveau</div>
         <div class="kpi-value" style="color:var(--primary);">${esc(appState.level)}</div>
-        <div class="muted">${appState.placementDone ? 'Per Einstufungstest ermittelt' : 'Manuell gewählt'}</div>
+        <div class="muted">${appState.placementDone ? 'Per Einstufungstest' : 'Manuell gewählt'}</div>
       </div>
       <div class="card">
         <div class="muted">Lernserie &amp; XP</div>
@@ -221,22 +293,13 @@ function renderDashboard(container) {
       <div class="card">
         <div class="muted">Gesamtbeherrschung</div>
         <div class="kpi-value" style="color:var(--accent);">${avgSkill}%</div>
-        <div class="muted">${completedCount} Übungen · ${appState.conversationHistory.length} Live-Gespräche</div>
+        <div class="muted">${completedCount} Übungen · ${appState.conversationHistory.length} Gespräche</div>
       </div>
       <div class="card">
-        <div class="muted">Wiederholungsliste</div>
-        <div class="kpi-value">${appState.revisionQueue.length}</div>
-        <div class="muted">Offene Korrektur-Aufgaben</div>
+        <div class="muted">Wortschatz &amp; Korrekturen</div>
+        <div class="kpi-value">${dueSrsCount} fällig</div>
+        <div class="muted">${appState.revisionQueue.length} offene Korrekturen</div>
       </div>
-    </div>
-
-    <div class="card" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
-      <div>
-        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Hauptfunktion: Echtzeit-Sprachtutor</div>
-        <h2 class="card-title">Starte jetzt eine echte Live-Deutschstunde</h2>
-        <div class="muted">Sprich frei auf Deutsch, unterbrich den Tutor jederzeit und erhalte sofortige Grammatik- &amp; Stil-Korrekturen.</div>
-      </div>
-      <button class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch öffnen</button>
     </div>
 
     <div class="grid-2" style="margin-bottom:16px;">
@@ -320,15 +383,28 @@ function renderDashboard(container) {
 
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Vertrauenswürdige Quellen &amp; Standards</h2>
-          <span class="badge badge-accent">Content-Validation aktiv</span>
+          <h2 class="card-title">Letzte Live-Gespräche &amp; Aktivitäten</h2>
+          <span class="badge">${appState.conversationHistory.length} gespeichert</span>
         </div>
-        <ul style="margin:6px 0 0 18px; padding:0; font-size:0.9rem; display:grid; gap:6px;">
-          <li><strong>Goethe-Institut &amp; Goethe-Zertifikat</strong> (Wortlisten, Prüfungen A1–C2)</li>
-          <li><strong>Deutsche Welle — Learn German / Nicos Weg</strong> (Hör- &amp; Alltagssprache)</li>
-          <li><strong>Duden &amp; Leibniz-Institut für Deutsche Sprache (IDS grammis)</strong> (Grammatik &amp; Rechtschreibung)</li>
-          <li><strong>Council of Europe CEFR Companion Volume, telc &amp; ÖSD</strong> (D-A-CH Standard)</li>
-        </ul>
+        ${
+          appState.conversationHistory.length === 0
+            ? `<p class="muted">Noch keine abgeschlossenen Live-Gespräche. Nach dem Beenden einer Sitzung erscheint dein Verlauf hier.</p>`
+            : `<div style="display:flex; flex-direction:column; gap:8px;">
+                ${appState.conversationHistory
+                  .slice(0, 5)
+                  .map(
+                    (h) => `
+                  <div class="history-row">
+                    <div>
+                      <strong>${esc(h.scenario)}</strong>
+                      <div class="muted">${esc(h.date || '')} · ${h.turns} Beiträge</div>
+                    </div>
+                    <span class="badge ${h.corrections > 0 ? 'badge-warn' : 'badge-success'}">${h.corrections} Korrekturen</span>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+        }
       </section>
     </div>
   `;
@@ -475,6 +551,7 @@ function ensureLiveSession() {
               ? 'LiveKit WebRTC'
               : 'Hands-Free VAD + SSE Stream';
       }
+     syncLiveTimer(liveSession.active, liveSession.paused);
       if (orb) {
         orb.className = 'voice-orb-btn';
         if (state === 'listening') {
@@ -483,10 +560,14 @@ function ensureLiveSession() {
         } else if (state === 'speaking') {
           orb.classList.add('live-speaking');
           orb.textContent = '🔊';
+        } else if (state === 'waiting') {
+          orb.classList.add('live-waiting');
+          orb.textContent = '⏳';
         } else if (state === 'paused') {
           orb.classList.add('live-paused');
           orb.textContent = '⏸';
-        } else if (state === 'waiting') { orb.classList.add('live-paused'); orb.textContent = '⏳'; } else if (state === 'thinking' || state === 'connecting') {
+        } else if (state === 'thinking' || state === 'connecting') {
+          orb.classList.add('live-thinking');
           orb.textContent = '⏳';
         } else {
           orb.textContent = '🎙️';
@@ -604,82 +685,9 @@ function renderTutor(container) {
     }
 
     <div class="tutor-layout">
-      <!-- Left Settings & 7 Live-Learning Modes Panel -->
-      <aside style="display:flex; flex-direction:column; gap:14px;">
-        <div class="card">
-          <h2 class="card-title" style="margin-bottom:8px;">7 Live-Lernmodi (A–G)</h2>
-          <select id="tutor-scenario" style="width:100%; margin-bottom:10px;">
-            ${CONVERSATION_SCENARIOS.map(
-              (s) => `<option value="${esc(s.id)}" ${s.id === selectedScenarioId ? 'selected' : ''}>${esc(s.title)}</option>`
-            ).join('')}
-          </select>
-          <div class="muted"><strong>Rolle:</strong> ${esc(sc.roleDe)}</div>
-          <div class="muted" style="margin-top:4px;">${esc(sc.descriptionDe)}</div>
-          ${helpBlock(sc.descriptionEn, sc.descriptionAr)}
-
-          <div style="margin-top:12px;">
-            <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Korrektur-Modus</label>
-            <select id="tutor-corr-mode" style="width:100%;">
-              <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
-              <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
-            </select>
-          </div>
-
-          <div style="margin-top:12px;">
-            <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
-              <span>Sprechtempo (Audio)</span>
-              <span id="speed-val">${appState.speechRate}×</span>
-            </label>
-            <input type="range" id="tutor-speed" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
-          </div>
-
-          ${
-            voices.length > 0
-              ? `<div style="margin-top:10px;">
-                  <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
-                  <select id="tutor-voice" style="width:100%;">
-                    ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
-                  </select>
-                 </div>`
-              : ''
-          }
-
-          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-sm btn-outline" id="btn-toggle-listen">
-              ${listeningModeHidden ? '👁️ Text anzeigen' : '🎧 Hör-Modus'}
-            </button>
-            <button class="btn btn-sm btn-outline" id="btn-reset-chat">🔄 Neu starten</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3 class="card-title" style="margin-bottom:8px;">Nützliche Redemittel</h3>
-          <div style="display:flex; flex-direction:column; gap:8px;">
-            ${sc.usefulPhrases
-              .map(
-                (p) => `
-              <div style="padding:8px; background:var(--surface-2); border-radius:8px; font-size:0.84rem;">
-                <div style="font-weight:600; cursor:pointer;" class="phrase-insert" data-phrase="${esc(p.de)}">➕ ${esc(p.de)}</div>
-                ${helpBlock(p.en, p.ar)}
-              </div>`
-              )
-              .join('')}
-          </div>
-        </div>
-
-        <div class="card">
-          <h3 class="card-title" style="margin-bottom:6px;">🎧 Hörverständnis-Kurztest</h3>
-          <button class="btn btn-sm btn-accent" id="btn-play-sc-listen">▶ Hörtext abspielen</button>
-          <div style="margin-top:10px; font-weight:600; font-size:0.88rem;">${esc(sc.listeningPrompt.questionDe)}</div>
-          <div id="sc-listen-options">
-            ${sc.listeningPrompt.options.map((opt, idx) => `<button class="quiz-option sc-listen-opt" data-idx="${idx}">${esc(opt)}</button>`).join('')}
-          </div>
-          <div id="sc-listen-feedback" class="muted" style="margin-top:8px;"></div>
-        </div>
-      </aside>
 
       <!-- Right Live Voice Studio + Conversation Stream -->
-      <section class="card" style="display:flex; flex-direction:column;">
+      <section class="card tutor-main-stage" style="display:flex; flex-direction:column;">
         <!-- Live Voice Studio -->
         <div class="voice-studio">${isEmbeddedIframe() ? `<div class="info-banner" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(99,102,241,0.08);"><span style="font-size:0.88rem;">Google Sites blockiert das Mikrofon im eingebetteten Frame. Für Live-Sprachgespräche direkt öffnen:</span><a href="${esc(getDirectTutorUrl())}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">🎙️ Mit Mikrofon öffnen ↗</a></div>` : ''}
           <div class="voice-studio-top">
@@ -688,7 +696,7 @@ function renderTutor(container) {
               <div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <strong style="font-size:1.05rem;">Live-Gesprächsmodus (Clara)</strong>
-                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span><span id="live-latency-badge" class="badge hidden">⚡ --s</span>
+                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span><span id="live-timer-badge" class="badge">⏱ ${formatTimer(liveElapsedSec)}</span><span id="live-latency-badge" class="badge hidden">⚡ --s</span>
                 </div>
                 <div id="live-status-text" class="muted">Drücke den Mikrofon-Button einmal, um ein freihändiges Gespräch auf Deutsch zu starten.</div>
               </div>
@@ -723,6 +731,107 @@ function renderTutor(container) {
           <button type="submit" id="btn-send" class="btn btn-primary">Senden</button>
         </form>
       </section>
+
+      <aside class="tutor-rail" aria-label="Gesprächs-Einstellungen und Coaching">
+        <details class="card mobile-drawer-panel" open>
+          <summary>🎛️ Modus &amp; Stimme</summary>
+          <div style="margin-top:10px;">
+            <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Gesprächsszenario</label>
+            <select id="tutor-scenario" style="width:100%; margin-bottom:8px;">
+              ${CONVERSATION_SCENARIOS.map(
+                (s) => `<option value="${esc(s.id)}" ${s.id === selectedScenarioId ? 'selected' : ''}>${esc(s.title)}</option>`
+              ).join('')}
+            </select>
+            <div class="muted"><strong>Rolle:</strong> ${esc(sc.roleDe)}</div>
+            <div class="muted" style="margin-top:4px;">${esc(sc.descriptionDe)}</div>
+            ${helpBlock(sc.descriptionEn, sc.descriptionAr)}
+
+            <div style="margin-top:12px;">
+              <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Korrektur-Modus</label>
+              <select id="tutor-corr-mode" style="width:100%;">
+                <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
+                <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
+              </select>
+            </div>
+
+            <div style="margin-top:12px;">
+              <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
+                <span>Sprechtempo (Audio)</span>
+                <span id="speed-val">${appState.speechRate}×</span>
+              </label>
+              <input type="range" id="tutor-speed" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
+            </div>
+
+            ${
+              voices.length > 0
+                ? `<div style="margin-top:10px;">
+                    <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
+                    <select id="tutor-voice" style="width:100%;">
+                      ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
+                    </select>
+                   </div>`
+                : ''
+            }
+
+            <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-outline" id="btn-toggle-listen">
+                ${listeningModeHidden ? '👁 Text anzeigen' : '🎧 Hör-Modus'}
+              </button>
+              <button class="btn btn-sm btn-outline" id="btn-reset-chat">🔄 Neu starten</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="card mobile-drawer-panel">
+          <summary>💬 Nützliche Redemittel</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+            ${sc.usefulPhrases
+              .map(
+                (p) => `
+              <div style="padding:8px; background:var(--surface-2); border-radius:8px; font-size:0.84rem;">
+                <div style="font-weight:600; cursor:pointer;" class="phrase-insert" data-phrase="${esc(p.de)}">➕ ${esc(p.de)}</div>
+                ${helpBlock(p.en, p.ar)}
+              </div>`
+              )
+              .join('')}
+          </div>
+        </details>
+
+        <details class="card mobile-drawer-panel">
+          <summary>🎧 Hörverständnis-Kurztest</summary>
+          <div style="margin-top:10px;">
+            <button class="btn btn-sm btn-accent" id="btn-play-sc-listen">▶ Hörtext abspielen</button>
+            <div style="margin-top:10px; font-weight:600; font-size:0.88rem;">${esc(sc.listeningPrompt.questionDe)}</div>
+            <div id="sc-listen-options">
+              ${sc.listeningPrompt.options.map((opt, idx) => `<button class="quiz-option sc-listen-opt" data-idx="${idx}">${esc(opt)}</button>`).join('')}
+            </div>
+            <div id="sc-listen-feedback" class="muted" style="margin-top:8px;"></div>
+          </div>
+        </details>
+
+        <details class="card mobile-drawer-panel">
+          <summary>🕒 Gespeicherter Verlauf (${appState.conversationHistory.length})</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+            ${
+              appState.conversationHistory.length === 0
+                ? `<div class="muted">Noch keine abgeschlossenen Live-Gespräche.</div>`
+                : appState.conversationHistory
+                    .slice(0, 6)
+                    .map(
+                      (h) => `
+                    <div class="history-row">
+                      <div>
+                        <strong>${esc(h.scenario)}</strong>
+                        <div class="muted">${esc(h.date || '')} · ${h.turns} Beiträge</div>
+                      </div>
+                      <span class="badge ${h.corrections > 0 ? 'badge-warn' : 'badge-success'}">${h.corrections}</span>
+                    </div>`
+                    )
+                    .join('')
+            }
+          </div>
+        </details>
+      </aside>
     </div>
   `;
 
@@ -1528,11 +1637,147 @@ function renderAssessment(container) {
   });
 }
 
+function renderSettings(container) {
+  const fontScale = appState.fontScale || 'normal';
+  const reducedMotion = !!appState.reducedMotion;
+
+  container.innerHTML = `
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Lernprofil &amp; Spracheinstellungen</h2>
+          <span class="badge">${esc(appState.level)}</span>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;" for="set-daily-goal">
+            <span>Tagesziel (Minuten)</span>
+            <span id="set-daily-goal-val">${appState.dailyGoalMinutes} Min.</span>
+          </label>
+          <input type="range" id="set-daily-goal" min="10" max="60" step="5" value="${appState.dailyGoalMinutes}" style="width:100%;" />
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;" for="set-corr-mode">Korrektur-Modus</label>
+          <select id="set-corr-mode" style="width:100%;">
+            <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
+            <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
+          </select>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;" for="set-speech-rate">
+            <span>Sprechtempo (Audio)</span>
+            <span id="set-speech-rate-val">${appState.speechRate}×</span>
+          </label>
+          <input type="range" id="set-speech-rate" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Barrierefreiheit (WCAG 2.2 AA) &amp; App</h2>
+          <span class="badge badge-accent">WCAG 2.2</span>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;" for="set-font-scale">Schriftgröße</label>
+          <select id="set-font-scale" style="width:100%;">
+            <option value="normal" ${fontScale === 'normal' ? 'selected' : ''}>Normal (100%)</option>
+            <option value="large" ${fontScale === 'large' ? 'selected' : ''}>Groß (112%)</option>
+            <option value="xlarge" ${fontScale === 'xlarge' ? 'selected' : ''}>Sehr groß (125%)</option>
+          </select>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <button type="button" class="btn btn-outline" id="set-toggle-motion">
+            ${reducedMotion ? '♿ Reduzierte Bewegung: An' : '✨ Reduzierte Bewegung: Aus'}
+          </button>
+          <button type="button" class="btn btn-outline" id="set-toggle-theme">
+            ${appState.theme === 'dark' ? '☀️ Helles Design aktivieren' : '🌙 Dunkles Design aktivieren'}
+          </button>
+          <button type="button" class="btn btn-primary" id="set-install-pwa">
+            📲 App installieren (PWA)
+          </button>
+          <button type="button" class="btn btn-outline" id="set-export-json">
+            📥 Lernfortschritt als JSON exportieren
+          </button>
+        </div>
+      </section>
+    </div>
+  `;
+
+  container.querySelector('#set-daily-goal')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    appState.dailyGoalMinutes = val;
+    const lbl = container.querySelector('#set-daily-goal-val');
+    if (lbl) lbl.textContent = `${val} Min.`;
+    saveState();
+  });
+
+  container.querySelector('#set-corr-mode')?.addEventListener('change', (e) => {
+    appState.correctionMode = e.target.value;
+    saveState();
+    showToast('✅ Korrektur-Modus gespeichert');
+  });
+
+  container.querySelector('#set-speech-rate')?.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    appState.speechRate = val;
+    const lbl = container.querySelector('#set-speech-rate-val');
+    if (lbl) lbl.textContent = `${val}×`;
+    saveState();
+  });
+
+  container.querySelector('#set-font-scale')?.addEventListener('change', (e) => {
+    appState.fontScale = e.target.value;
+    applyAccessibilityPrefs();
+    saveState();
+    showToast('✅ Schriftgröße angepasst');
+  });
+
+  container.querySelector('#set-toggle-motion')?.addEventListener('click', () => {
+    appState.reducedMotion = !appState.reducedMotion;
+    applyAccessibilityPrefs();
+    saveState();
+    renderSettings(container);
+  });
+
+  container.querySelector('#set-toggle-theme')?.addEventListener('click', () => {
+    appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(appState.theme);
+    saveState();
+    renderSettings(container);
+  });
+
+  container.querySelector('#set-install-pwa')?.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+    } else {
+      showToast('Nutze das Browser-Menü („Zum Startbildschirm hinzufügen“).');
+    }
+  });
+
+  container.querySelector('#set-export-json')?.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `deutschmeister-progress-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('✅ JSON-Export gestartet');
+  });
+}
+
 /* ==========================================================================
    INITIALIZATION
    ========================================================================== */
 function bootstrap() {
   applyTheme(appState.theme);
+  applyAccessibilityPrefs();
   initEmbedMode();
   
 
@@ -1564,9 +1809,42 @@ function bootstrap() {
     applyTheme(appState.theme);
   });
 
-  document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
-    document.getElementById('sidebar')?.classList.toggle('open');
+ document.getElementById('btn-topbar-settings')?.addEventListener('click', () => {
+    setActiveNav('settings');
   });
+
+  document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
+    const sidebar = document.getElementById('sidebar');
+    const backdrop = document.getElementById('sidebar-backdrop');
+    const isOpen = sidebar?.classList.toggle('open');
+    backdrop?.classList.toggle('hidden', !isOpen);
+    document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', String(!!isOpen));
+  });
+
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileDrawer);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMobileDrawer();
+  });
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    document.getElementById('btn-install-pwa')?.classList.remove('hidden');
+  });
+
+  document.getElementById('btn-install-pwa')?.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+    } else {
+      showToast('Nutze das Browser-Menü („Zum Startbildschirm hinzufügen“).');
+    }
+  });
+
+  if (!isEmbeddedIframe() && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 
   document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
     btn.addEventListener('click', () => setActiveNav(btn.dataset.view));
@@ -1578,7 +1856,7 @@ function bootstrap() {
     };
   }
 
-  const requestedView = new URLSearchParams(window.location.search).get('view'); const validViews = ['dashboard', 'tutor', 'translator', 'modules', 'srs', 'assessment']; setActiveNav(validViews.includes(requestedView) ? requestedView : 'dashboard');
+  const requestedView = new URLSearchParams(window.location.search).get('view'); const validViews = ['dashboard', 'settings', 'settings', 'tutor', 'translator', 'modules', 'srs', 'assessment']; setActiveNav(validViews.includes(requestedView) ? requestedView : 'dashboard');
   detectBackendStatus().catch(() => {});
 }
 
