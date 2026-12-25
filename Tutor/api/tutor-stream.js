@@ -1,18 +1,40 @@
-import { checkRateLimit, streamTutorSse } from '../lib/tutor-core.js';
+import { checkRateLimit, createTutorSseStream } from '../lib/tutor-core.js';
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    res.statusCode = 405;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    return res.end(JSON.stringify({ error: 'Method not allowed' }));
+export const config = {
+  runtime: 'edge'
+};
+
+export default async function handler(request) {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
   }
 
-  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'client';
+  const forwarded = request.headers.get('x-forwarded-for') || '';
+  const ip = forwarded.split(',')[0]?.trim() || 'client';
   if (!checkRateLimit(ip)) {
-    res.statusCode = 429;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    return res.end(JSON.stringify({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' }));
+    return new Response(JSON.stringify({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
   }
 
-  await streamTutorSse(req.body || {}, res, process.env);
-}
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    body = {};
+  }
+
+  const stream = createTutorSseStream(body, process.env);
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    }
+  });
+} 
