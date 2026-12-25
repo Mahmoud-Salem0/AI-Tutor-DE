@@ -25,6 +25,79 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const VALID_LEVELS = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
 
+export const ALL_APP_TABS = [
+  'dashboard',
+  'tutor',
+  'modules',
+  'srs',
+  'translator',
+  'assessment',
+  'settings'
+];
+
+export const TAB_METADATA = [
+  { id: 'dashboard', label: 'Dashboard', group: 'Lernen', description: 'Lernübersicht, Ziele & Empfehlungen' },
+  { id: 'tutor', label: 'Live-Sprachtutor', group: 'Lernen', description: 'Echtzeit-Sprachgespräch & Chat mit Clara' },
+  { id: 'modules', label: 'Lernmodule', group: 'Lernen', description: '10 interaktive DaF-Module (A1–C2)' },
+  { id: 'srs', label: 'Wortschatz (SRS)', group: 'Lernen', description: 'SM-2 Karteikarten & eigene Vokabelliste' },
+  { id: 'translator', label: 'Übersetzer & Hilfe', group: 'Praxis & Prüfung', description: 'DE/AR/EN Kontext-Übersetzer & Sprachhilfe' },
+  { id: 'assessment', label: 'Prüfung & Statistik', group: 'Praxis & Prüfung', description: 'Goethe/telc/ÖSD-Tests, Analytik & Berichte' },
+  { id: 'settings', label: 'Profil & Einstellungen', group: 'Konto & System', description: 'Persönliche Einstellungen, Design & Gedächtnis' }
+];
+
+export const DEFAULT_USER_TABS = [...ALL_APP_TABS];
+
+export const TAB_PRESETS = {
+  full: [...ALL_APP_TABS],
+  core_study: ['dashboard', 'modules', 'srs', 'settings'],
+  exam_focus: ['dashboard', 'modules', 'srs', 'assessment', 'settings'],
+  live_tutor: ['dashboard', 'tutor', 'translator', 'srs', 'settings']
+};
+
+export const DEFAULT_USER_PREFERENCES = {
+  theme: 'light',
+  fontScale: 'normal',
+  reducedMotion: false,
+  speechRate: 0.95,
+  dailyGoalMinutes: 15,
+  correctionMode: 'immediate'
+};
+
+export function normalizeAllowedTabs(rawTabs, role = 'learner') {
+  if (role === 'admin') return [...ALL_APP_TABS];
+  if (!Array.isArray(rawTabs)) return [...DEFAULT_USER_TABS];
+  const validSet = new Set(ALL_APP_TABS);
+  const filtered = [];
+  for (const t of rawTabs) {
+    const clean = String(t || '').trim().toLowerCase();
+    if (validSet.has(clean) && !filtered.includes(clean)) filtered.push(clean);
+  }
+  return filtered;
+}
+
+export function userHasTabAccess(user, tabId) {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  const allowed = normalizeAllowedTabs(user.allowedTabs, user.role);
+  return allowed.includes(String(tabId || '').trim().toLowerCase());
+}
+
+export function normalizePreferences(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    theme: src.theme === 'dark' ? 'dark' : 'light',
+    fontScale: ['normal', 'large', 'xlarge'].includes(src.fontScale) ? src.fontScale : 'normal',
+    reducedMotion: Boolean(src.reducedMotion),
+    speechRate: Number.isFinite(Number(src.speechRate))
+      ? Math.max(0.7, Math.min(1.25, Number(Number(src.speechRate).toFixed(2))))
+      : 0.95,
+    dailyGoalMinutes: Number.isFinite(Number(src.dailyGoalMinutes))
+      ? Math.max(5, Math.min(120, Math.round(Number(src.dailyGoalMinutes))))
+      : 15,
+    correctionMode: src.correctionMode === 'end' ? 'end' : 'immediate'
+  };
+}
+
 let cachedSigningSecret = '';
 
 async function getSigningSecret(env = process.env) {
@@ -89,6 +162,8 @@ export function sanitizeUser(user) {
     cefrLevel: user.cefrLevel || 'B1',
     helpLang: user.helpLang || 'de',
     learningGoal: user.learningGoal || '',
+    allowedTabs: normalizeAllowedTabs(user.allowedTabs, user.role),
+    preferences: normalizePreferences(user.preferences),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
     lastLoginAt: user.lastLoginAt || null
@@ -185,6 +260,7 @@ export async function createUserRecord({
   const { hash, salt } = hashPassword(password);
   const now = new Date().toISOString();
   const id = `usr_${crypto.randomBytes(6).toString('hex')}`;
+  const normalizedRole = role === 'admin' ? 'admin' : 'learner';
   const user = {
     id,
     email: cleanEmail,
@@ -192,11 +268,13 @@ export async function createUserRecord({
     preferredName: String(preferredName || '').trim(),
     passwordHash: hash,
     passwordSalt: salt,
-    role: role === 'admin' ? 'admin' : 'learner',
+    role: normalizedRole,
     active: true,
     cefrLevel: VALID_LEVELS.has(cefrLevel) ? cefrLevel : 'B1',
     helpLang: ['de', 'en', 'ar'].includes(helpLang) ? helpLang : 'de',
     learningGoal: String(learningGoal || '').trim(),
+    allowedTabs: normalizeAllowedTabs(undefined, normalizedRole),
+    preferences: { ...DEFAULT_USER_PREFERENCES },
     createdAt: now,
     updatedAt: now,
     lastLoginAt: null
@@ -347,6 +425,9 @@ export async function updateUserByAdminOrSelf({ targetUserId, patch, actorUser }
   if (typeof patch.learningGoal === 'string') u.learningGoal = patch.learningGoal.trim().slice(0, 240);
   if (['de', 'en', 'ar'].includes(patch.helpLang)) u.helpLang = patch.helpLang;
   if (VALID_LEVELS.has(patch.cefrLevel)) u.cefrLevel = patch.cefrLevel;
+  if (patch.preferences && typeof patch.preferences === 'object') {
+    u.preferences = normalizePreferences({ ...(u.preferences || {}), ...patch.preferences });
+  }
 
   if (isAdmin) {
     if (typeof patch.active === 'boolean' && u.id !== actorUser.id) {
@@ -365,6 +446,13 @@ export async function updateUserByAdminOrSelf({ targetUserId, patch, actorUser }
     }
     if (typeof patch.username === 'string' && patch.username.trim().length >= 2) {
       u.username = patch.username.trim();
+    }
+    if (patch.resetDefaultTabs === true) {
+      u.allowedTabs = normalizeAllowedTabs(DEFAULT_USER_TABS, u.role);
+    } else if (typeof patch.tabPreset === 'string' && TAB_PRESETS[patch.tabPreset]) {
+      u.allowedTabs = normalizeAllowedTabs(TAB_PRESETS[patch.tabPreset], u.role);
+    } else if (Array.isArray(patch.allowedTabs)) {
+      u.allowedTabs = normalizeAllowedTabs(patch.allowedTabs, u.role);
     }
   }
 

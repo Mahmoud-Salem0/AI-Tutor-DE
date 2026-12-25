@@ -30,27 +30,31 @@ const DEFAULT_STATE = {
   learningGoal: 'Flüssig im Alltag und Beruf auf Deutsch kommunizieren',
   helpLang: 'de', // 'de' | 'en' | 'ar'
   theme: 'light', // 'light' | 'dark'
+  fontScale: 'normal', // 'normal' | 'large' | 'xlarge'
+  reducedMotion: false,
   speechRate: 0.95,
   correctionMode: 'immediate', // 'immediate' | 'end'
   xp: 0,
-  streakDays: 1,
+  streakDays: 0,
   lastActiveDate: new Date().toISOString().slice(0, 10),
   dailyGoalMinutes: 15,
   todayMinutes: 0,
   placementDone: false,
+  lastActivity: null, // { view, label, detail, timestamp }
   skills: {
-    Grammatik: 50,
-    Wortschatz: 50,
-    Sprechen: 45,
-    Hören: 50,
-    Lesen: 55,
-    Schreiben: 45,
-    Aussprache: 50,
-    Prüfung: 40
+    Grammatik: 0,
+    Wortschatz: 0,
+    Sprechen: 0,
+    Hören: 0,
+    Lesen: 0,
+    Schreiben: 0,
+    Aussprache: 0,
+    Prüfung: 0
   },
   weaknesses: {},
   revisionQueue: [],
   completedExercises: {},
+  examHistory: [],
   srs: {},
   customVocab: [],
   conversationHistory: [] // { date, scenario, turns, correctionsCount }
@@ -88,6 +92,7 @@ export function loadState() {
     weaknesses: { ...(parsed?.weaknesses || {}) },
     revisionQueue: Array.isArray(parsed?.revisionQueue) ? parsed.revisionQueue : [],
     completedExercises: { ...(parsed?.completedExercises || {}) },
+    examHistory: Array.isArray(parsed?.examHistory) ? parsed.examHistory : [],
     srs: { ...(parsed?.srs || {}) },
     customVocab: Array.isArray(parsed?.customVocab) ? parsed.customVocab : [],
     conversationHistory: Array.isArray(parsed?.conversationHistory) ? parsed.conversationHistory : []
@@ -98,8 +103,7 @@ export function loadState() {
     const prev = new Date(memoryState.lastActiveDate);
     const curr = new Date(today);
     const diffDays = Math.round((curr - prev) / 86_400_000);
-    if (diffDays === 1) memoryState.streakDays += 1;
-    else if (diffDays > 1) memoryState.streakDays = 1;
+    if (diffDays > 1 && memoryState.todayMinutes === 0) memoryState.streakDays = 0;
     memoryState.todayMinutes = 0;
     memoryState.lastActiveDate = today;
     saveState();
@@ -118,14 +122,6 @@ export function saveState() {
       // Ignore quota errors
     }
   }
-  // Fire-and-forget sync to optional backend /api/profile
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    fetch('/api/profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(memoryState)
-    }).catch(() => {});
-  }
 }
 
 export function resetState() {
@@ -134,12 +130,25 @@ export function resetState() {
   return memoryState;
 }
 
+export function touchLastActivity(view, label, detail = '') {
+  const st = loadState();
+  st.lastActivity = {
+    view,
+    label,
+    detail,
+    timestamp: new Date().toISOString()
+  };
+  saveState();
+}
+
 export function recordSkillProgress(skill, delta, xpGain = 10) {
   const st = loadState();
   if (skill && typeof st.skills[skill] === 'number') {
-    st.skills[skill] = Math.max(10, Math.min(100, Math.round(st.skills[skill] + delta)));
+    const nextVal = st.skills[skill] === 0 && delta > 0 ? Math.max(5, delta) : st.skills[skill] + delta;
+    st.skills[skill] = Math.max(0, Math.min(100, Math.round(nextVal)));
   }
   st.xp += Math.max(0, xpGain);
+  if (st.todayMinutes === 0 && st.streakDays === 0) st.streakDays = 1;
   st.todayMinutes = Math.min(120, st.todayMinutes + 1);
   saveState();
   return st;
@@ -216,27 +225,39 @@ export function getAllVocabCards() {
 
 export function addCustomVocabCard(card) {
   const st = loadState();
-  const id = 'custom_' + Date.now();
+  const cleanDe = String(card.german || '').trim();
+  const existingIdx = st.customVocab.findIndex((c) => String(c.german || '').toLowerCase() === cleanDe.toLowerCase());
+  const nowIso = new Date().toISOString();
   const newCard = {
-    id,
-    level: st.level,
-    german: card.german,
+    id: existingIdx >= 0 ? st.customVocab[existingIdx].id : 'custom_' + Date.now(),
+    level: card.level || st.level,
+    german: cleanDe,
     article: card.article || '',
     plural: card.plural || '',
+    caseInfo: card.caseInfo || '',
     pos: card.pos || 'Ausdruck',
     ipa: card.ipa || '',
     en: card.en || '',
     ar: card.ar || '',
-    exampleDe: card.exampleDe || card.german,
+    exampleDe: card.exampleDe || cleanDe,
     exampleEn: card.exampleEn || '',
     exampleAr: card.exampleAr || '',
+    grammarSummary: card.grammarSummary || '',
+    conjugation: card.conjugation || '',
+    prepositions: card.prepositions || [],
+    comparative: card.comparative || '',
+    superlative: card.superlative || '',
     synonyms: card.synonyms || [],
     antonyms: card.antonyms || [],
     collocations: card.collocations || [],
     idioms: card.idioms || [],
-    source: 'Eigene Vokabelliste'
+    sourceContext: card.sourceContext || '',
+    dateSaved: existingIdx >= 0 ? st.customVocab[existingIdx].dateSaved || nowIso : nowIso,
+    revisionStatus: existingIdx >= 0 ? st.customVocab[existingIdx].revisionStatus || 'neu' : 'neu',
+    source: card.source || 'Eigene Vokabelliste'
   };
-  st.customVocab.unshift(newCard);
+  if (existingIdx >= 0) st.customVocab[existingIdx] = newCard;
+  else st.customVocab.unshift(newCard);
   saveState();
   return newCard;
 }
@@ -254,25 +275,33 @@ export function getPersonalizedRecommendations() {
     });
   }
 
-  const sortedSkills = Object.entries(st.skills).sort((a, b) => a[1] - b[1]);
-  if (sortedSkills.length > 0) {
-    const [lowestSkill, score] = sortedSkills[0];
-    const skillToModule = {
-      Grammatik: 'grammatik',
-      Wortschatz: 'wortschatz',
-      Sprechen: 'sprechen',
-      Hören: 'hoeren',
-      Lesen: 'lesen',
-      Schreiben: 'schreiben',
-      Aussprache: 'aussprache',
-      Prüfung: 'pruefung'
-    };
+  const measuredSkills = Object.entries(st.skills).filter(([, v]) => v > 0).sort((a, b) => a[1] - b[1]);
+  const skillToModule = {
+    Grammatik: 'grammatik',
+    Wortschatz: 'wortschatz',
+    Sprechen: 'sprechen',
+    Hören: 'hoeren',
+    Lesen: 'lesen',
+    Schreiben: 'schreiben',
+    Aussprache: 'aussprache',
+    Prüfung: 'pruefung'
+  };
+  if (measuredSkills.length > 0) {
+    const [lowestSkill, score] = measuredSkills[0];
     recs.push({
       titleDe: `Fokus-Modul: ${lowestSkill} stärken (${score}%)`,
-      reasonDe: `Dein aktuelles Potenzial liegt besonders im Bereich ${lowestSkill}.`,
+      reasonDe: `Basierend auf deinen bisherigen Übungen liegt hier das größte Wachstumspotenzial.`,
       actionView: 'modules',
       moduleId: skillToModule[lowestSkill] || 'grammatik',
       priority: 'Empfohlen'
+    });
+  } else {
+    recs.push({
+      titleDe: `Erstes Lernmodul starten (CEFR ${st.level})`,
+      reasonDe: 'Absolviere eine erste Übung, damit dein persönliches Kompetenzprofil gemessen wird.',
+      actionView: 'modules',
+      moduleId: 'grammatik',
+      priority: 'Start'
     });
   }
 

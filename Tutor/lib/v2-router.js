@@ -6,6 +6,10 @@
  * Enforces strict per-user isolation and role-based access control (RBAC).
  */
 import {
+  ALL_APP_TABS,
+  DEFAULT_USER_TABS,
+  TAB_METADATA,
+  TAB_PRESETS,
   authenticateRequest,
   buildSessionCookieHeader,
   createSessionForUser,
@@ -18,7 +22,8 @@ import {
   issueAdminPasswordResetCode,
   sanitizeUser,
   setupInitialAdmin,
-  updateUserByAdminOrSelf
+  updateUserByAdminOrSelf,
+  userHasTabAccess
 } from './auth.js';
 import {
   checkUserAiQuota,
@@ -54,7 +59,28 @@ import {
   testProviderConnection,
   updateProviderConfig
 } from './llm-router.js';
-import { buildSystemInstruction, parseJsonSafely } from './tutor-core.js';
+import { buildSystemInstruction, handleTutorRequest, parseJsonSafely } from './tutor-core.js';
+
+const wordLookupCache = new Map();
+const WORD_LOOKUP_CACHE_MAX = 400;
+
+async function enforceTabAccess(user, requiredTabs, res, pathname) {
+  const tabs = Array.isArray(requiredTabs) ? requiredTabs : [requiredTabs];
+  const allowed = tabs.some((t) => userHasTabAccess(user, t));
+  if (allowed) return true;
+  await logSystemEvent({
+    actorUserId: user?.id || null,
+    action: 'tab_access_denied',
+    targetId: pathname,
+    metadata: { requiredTabs: tabs, allowedTabs: user?.allowedTabs || [] }
+  });
+  sendJson(res, 403, {
+    error: 'Zugriff verweigert: Dieser Bereich wurde vom Administrator für dein Konto deaktiviert.',
+    code: 'TAB_ACCESS_DENIED',
+    requiredTabs: tabs
+  });
+  return false;
+}
 
 function sendJson(res, status, body, extraHeaders = {}) {
   const headers = {
@@ -230,6 +256,59 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
     /* ======================================================================
        PROTECTED USER ENDPOINTS (Strict per-user isolation via auth.user.id)
        ====================================================================== */
+    if (pathname === '/api/word-lookup' && method === 'POST') {
+      const auth = await authenticateRequest(req, env);
+      const learningTabs = ['dashboard', 'tutor', 'modules', 'srs', 'translator', 'assessment'];
+      if (auth?.user && !(await enforceTabAccess(auth.user, learningTabs, res, pathname))) {
+        return true;
+      }
+      const word = String(body.word || '').trim().slice(0, 80);
+      const sentence = String(body.sentence || '').trim().slice(0, 600);
+      const level = String(body.level || auth?.user?.cefrLevel || 'B1').trim();
+      if (!word) {
+        sendJson(res, 400, { error: 'Bitte ein deutsches Wort zum Nachschlagen angeben.' });
+        return true;
+      }
+      const cacheKey = `${word.toLowerCase()}|${sentence.toLowerCase().slice(0, 140)}|${level}`;
+      if (wordLookupCache.has(cacheKey)) {
+        sendJson(res, 200, { mode: 'cached', cached: true, data: wordLookupCache.get(cacheKey) });
+        return true;
+      }
+      if (auth?.user?.id) {
+        const quota = await checkUserAiQuota(auth.user.id);
+        if (!quota.allowed) {
+          sendJson(res, quota.status || 429, { mode: 'quota_exceeded', error: quota.error, usage: quota.usage });
+          return true;
+        }
+      }
+      const promptMsg = `Selected German word: "${word}"\nSurrounding sentence: "${sentence || word}"\nLearner CEFR level: ${level}\nProvide the contextual German-Arabic-English dictionary entry as JSON.`;
+      const result = await handleTutorRequest({ mode: 'word-lookup', level, message: promptMsg }, env);
+      if (result.status === 200 && result.body?.mode === 'live-ai' && result.body?.data) {
+        if (wordLookupCache.size >= WORD_LOOKUP_CACHE_MAX) {
+          const firstKey = wordLookupCache.keys().next().value;
+          wordLookupCache.delete(firstKey);
+        }
+        wordLookupCache.set(cacheKey, result.body.data);
+        if (auth?.user?.id) {
+          const estTokens = Math.max(120, Math.ceil((promptMsg.length + JSON.stringify(result.body.data).length) / 4));
+          await Promise.allSettled([
+            recordUserAiUsage(auth.user.id, { calls: 1, tokens: estTokens, providerId: result.body.provider || 'gemini' }),
+            recordPersistentProviderUsage(result.body.provider || 'gemini', {
+              ok: true,
+              latencyMs: 0,
+              estTokens,
+              estCostUsd: (estTokens / 1000) * 0.00025,
+              lastStatus: 'healthy'
+            })
+          ]);
+        }
+        sendJson(res, 200, { mode: 'live-ai', cached: false, provider: result.body.provider, data: result.body.data });
+        return true;
+      }
+      sendJson(res, result.status || 200, result.body || { mode: 'unconfigured', configured: false });
+      return true;
+    }
+
     const isProtectedUserRoute =
       pathname === '/api/auth/profile' ||
       pathname === '/api/memory' ||
@@ -267,6 +346,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/auth/profile' && method === 'PATCH') {
+        if (!(await enforceTabAccess(auth.user, ['settings', 'dashboard'], res, pathname))) return true;
         const out = await updateUserByAdminOrSelf({
           targetUserId: auth.user.id,
           patch: body,
@@ -284,12 +364,14 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
           return true;
         }
         if (method === 'PATCH') {
+          if (!(await enforceTabAccess(auth.user, 'settings', res, pathname))) return true;
           const memory = await patchUserMemory(auth.user.id, body, auth.user.id);
           const continuity = buildContinuityContext(memory, auth.user);
           sendJson(res, 200, { memory, continuity });
           return true;
         }
         if (method === 'DELETE') {
+          if (!(await enforceTabAccess(auth.user, 'settings', res, pathname))) return true;
           const memory = await deleteUserMemory(auth.user.id, auth.user.id, auth.user);
           const continuity = buildContinuityContext(memory, auth.user);
           sendJson(res, 200, { memory, continuity, message: 'Persönliches Gedächtnis zurückgesetzt.' });
@@ -298,12 +380,14 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/memory/export' && method === 'GET') {
+        if (!(await enforceTabAccess(auth.user, 'settings', res, pathname))) return true;
         const backup = await createUserBackup(auth.user.id);
         sendJson(res, 200, backup.snapshot);
         return true;
       }
 
       if (pathname === '/api/sessions/complete' && method === 'POST') {
+        if (!(await enforceTabAccess(auth.user, 'tutor', res, pathname))) return true;
         const result = await completeAndEvaluateSession({
           userId: auth.user.id,
           user: auth.user,
@@ -321,6 +405,7 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/reports' && method === 'GET') {
+        if (!(await enforceTabAccess(auth.user, ['assessment', 'dashboard', 'tutor'], res, pathname))) return true;
         const reports = await listUserRecords(auth.user.id, 'sessionReports', 30);
         const memory = await getUserMemory(auth.user.id, auth.user);
         sendJson(res, 200, {
@@ -371,6 +456,13 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
       }
 
       if (pathname === '/api/tutor-routed' && method === 'POST') {
+        const reqTab =
+          body.mode === 'translate'
+            ? 'translator'
+            : body.mode === 'exam-generate'
+              ? 'assessment'
+              : 'tutor';
+        if (!(await enforceTabAccess(auth.user, reqTab, res, pathname))) return true;
         const quota = await checkUserAiQuota(auth.user.id);
         if (!quota.allowed) {
           sendJson(res, quota.status || 429, { mode: 'quota_exceeded', error: quota.error, usage: quota.usage });
@@ -521,7 +613,17 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         return true;
       }
 
-      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup|\/reset-code|\/usage)?$/);
+      if (pathname === '/api/admin/tabs' && method === 'GET') {
+        sendJson(res, 200, {
+          tabs: TAB_METADATA,
+          defaultTabs: DEFAULT_USER_TABS,
+          presets: TAB_PRESETS,
+          allTabIds: ALL_APP_TABS
+        });
+        return true;
+      }
+
+      const userMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)(\/inspect|\/backup|\/reset-code|\/usage|\/permissions)?$/);
       if (userMatch) {
         const targetId = userMatch[1];
         if ((userMatch[2] === '/inspect' || !userMatch[2]) && method === 'GET') {
@@ -558,6 +660,19 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
         if (userMatch[2] === '/usage' && method === 'PATCH') {
           const updatedUsage = await updateUserUsageLimits(targetId, body, auth.user.id);
           sendJson(res, 200, { ok: true, usage: updatedUsage });
+          return true;
+        }
+        if (userMatch[2] === '/permissions' && method === 'PATCH') {
+          const out = await updateUserByAdminOrSelf({
+            targetUserId: targetId,
+            patch: {
+              allowedTabs: body.allowedTabs,
+              tabPreset: body.tabPreset,
+              resetDefaultTabs: Boolean(body.resetDefault || body.resetDefaultTabs)
+            },
+            actorUser: auth.user
+          });
+          sendJson(res, out.status, out);
           return true;
         }
         if (!userMatch[2] && method === 'PATCH') {

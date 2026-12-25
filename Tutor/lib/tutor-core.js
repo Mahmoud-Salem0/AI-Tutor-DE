@@ -66,6 +66,17 @@ export function buildSystemInstruction({
     ].join(' ');
   }
 
+  if (mode === 'word-lookup') {
+    return [
+      `You are an authoritative contextual German dictionary and DaF linguist (Duden, IDS grammis, Goethe-Institut, CEFR ${level}).`,
+      'Analyze the selected German word IN THE CONTEXT OF ITS SURROUNDING SENTENCE (do not translate mechanically). Distinguish separable vs. inseparable verbs, context-dependent prepositions, idioms/fixed expressions, and multiple meanings.',
+      'For nouns, always provide article (der/die/das), plural form, and relevant case info in this sentence. For verbs, provide infinitive, auxiliary (haben/sein), irregularity/conjugation notes, and common prepositions/cases. For adjectives/adverbs, provide comparative/superlative forms and common collocations.',
+      'Always provide accurate Arabic (العربية) and English meanings, plus 1–2 natural German example sentences with BOTH English and Arabic translations, and additional meanings when context changes the translation.',
+      'Return ONLY valid JSON (no markdown fences) with exact shape:',
+      '{ "word": string, "lemma": string, "pos": string, "article": string, "plural": string, "caseInfo": string, "meaningAr": string, "meaningEn": string, "contextNoteDe": string, "contextNoteEn": string, "contextNoteAr": string, "grammarSummary": string, "conjugation": string, "prepositions": string[], "comparative": string, "superlative": string, "collocations": string[], "idiomExpression": string, "idiomMeaningEn": string, "idiomMeaningAr": string, "examples": [{"de": string, "en": string, "ar": string}], "additionalMeanings": [{"context": string, "en": string, "ar": string}], "cefr": string }'
+    ].join(' ');
+  }
+
   if (mode === 'exam-generate') {
     return [
       `You are a certified German DaF exam author (Goethe-Institut, telc, ÖSD, TestDaF, Duden, IDS grammis) creating fresh, non-repetitive CEFR ${level} test questions.`,
@@ -343,7 +354,7 @@ export async function handleTutorRequest(payload, env = process.env) {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
-            temperature: mode === 'translate' ? 0.2 : 0.7,
+            temperature: mode === 'translate' || mode === 'word-lookup' ? 0.2 : 0.7,
             maxOutputTokens: 4096,
             responseMimeType: 'application/json'
           }
@@ -374,7 +385,7 @@ export async function handleTutorRequest(payload, env = process.env) {
       const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify({ model, temperature: mode === 'translate' ? 0.2 : 0.7, response_format: { type: 'json_object' }, messages })
+        body: JSON.stringify({ model, temperature: mode === 'translate' || mode === 'word-lookup' ? 0.2 : 0.7, response_format: { type: 'json_object' }, messages })
       });
       if (!resp.ok) {
         return { status: 502, body: { mode: 'error', configured: true, error: `OpenAI API Fehler (${resp.status}). Bitte überprüfe API-Schlüssel und Kontingent.` } };

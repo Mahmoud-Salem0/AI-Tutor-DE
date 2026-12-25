@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - 2026-12-25
+### Added
+- **Administrator-Controlled 7-Tab Access Management:** Added per-user granular access control across all 7 actual navigation tabs (`dashboard`, `tutor`, `modules`, `srs`, `translator`, `assessment`, `settings`) with Admin UI matrix (`🔐 Tab-Zugriff (7 Tabs)`), role presets, restore defaults, frontend navigation/URL guard, and strict backend API authorization (`403 TAB_ACCESS_DENIED`) across `/api/tutor`, `/api/tutor-routed`, `/api/tutor-stream`, `/api/sessions/complete`, `/api/reports`, `/api/memory`, `/api/auth/profile`, and `/api/word-lookup`.
+- **Interactive Contextual Word Lookup (DE · AR · EN):** Added `public/js/engine/word-lookup.js` and `POST /api/word-lookup` (cached client & server-side) so selecting/highlighting/tapping any German word opens a viewport-clamped contextual dictionary popup with Arabic (RTL) & English meanings, POS, full grammar (nouns: article/plural/case; verbs: infinitive/conjugation/prepositions; adj/adv: comparative/superlative/collocations), surrounding-sentence context & idioms, natural DE examples with EN/AR translations, audio pronunciation, and one-click save to personal SM-2 SRS vocabulary.
+
+### Fixed
+- **Settings Control & User Preference Persistence:** Fixed `#btn-topbar-settings` active/toggle state, removed broken `/api/profile` 404 calls, and wired user-specific preferences (`theme`, `fontScale`, `reducedMotion`, `speechRate`, `dailyGoalMinutes`, `correctionMode`, `helpLang`, `cefrLevel`, `learningGoal`) to persist and restore via `/api/auth/profile` across desktop and mobile.
+- **Honest, Reorganized Learner Dashboard:** Eliminated fabricated `40–55%` initial skill percentages and fake `streakDays: 1` for new users, removed the duplicate skill-bars section, fixed `h.corrections` -> `h.correctionsCount`, added a real **Resume Last Activity** card, and made all Dashboard quick-actions permission-aware.
+- Bumped Service Worker cache to `deutschmeister-shell-v9` (precaching `/js/engine/word-lookup.js`).
+
 ## [3.0.0] - 2026-12-25
 ### Added
 - **Semantic Versioning Activated:** Added `VERSION`, `CHANGELOG.md`, `package.json` `3.0.0`, and visible `v3.0.0` version indicator in UI.

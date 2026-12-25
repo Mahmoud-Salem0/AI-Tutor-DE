@@ -25,6 +25,7 @@ import {
   saveState,
   resetState,
   setCurrentUserId,
+  touchLastActivity,
   recordSkillProgress,
   logConversationSession,
   logWeakness,
@@ -47,6 +48,10 @@ import { analyzeGermanText, translateWithAssistant } from './engine/linguistics.
 import {
   initV2Client,
   getV2State,
+  getAllowedTabs,
+  isTabAllowed,
+  saveUserPreferencesToServer,
+  syncAccountUiChrome,
   getContinuityPromptBlock,
   getContinuityOpener,
   completeSessionAndShowReport,
@@ -58,6 +63,7 @@ import {
   bindMemorySettingsHandlers,
   renderAdminDashboard
 } from './engine/v2-client.js';
+import { initWordLookup, closeWordLookupPopup } from './engine/word-lookup.js';
 
 let appState = loadState();
 let backendCaps = {
@@ -402,18 +408,66 @@ function closeMobileDrawer() {
   document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', 'false');
 }
 
-function setActiveNav(view) {
-  if (currentView === 'tutor' && view !== 'tutor' && liveSession?.active) {
+let lastNonSettingsView = 'dashboard';
+let prefSyncTimer = null;
+
+function syncPreferencesToServer(immediate = false) {
+  const payload = {
+    cefrLevel: appState.level,
+    helpLang: appState.helpLang,
+    learningGoal: appState.learningGoal,
+    preferences: {
+      theme: appState.theme,
+      fontScale: appState.fontScale || 'normal',
+      reducedMotion: Boolean(appState.reducedMotion),
+      speechRate: appState.speechRate,
+      dailyGoalMinutes: appState.dailyGoalMinutes,
+      correctionMode: appState.correctionMode
+    }
+  };
+  if (prefSyncTimer) clearTimeout(prefSyncTimer);
+  if (immediate) return saveUserPreferencesToServer(payload);
+  prefSyncTimer = setTimeout(() => {
+    saveUserPreferencesToServer(payload).catch(() => {});
+  }, 350);
+  return Promise.resolve({ ok: true, queued: true });
+}
+
+function setActiveNav(view, { silent = false } = {}) {
+  closeWordLookupPopup();
+  const requested = String(view || 'dashboard');
+  let targetView = requested;
+
+  if (!isTabAllowed(targetView)) {
+    const allowed = getAllowedTabs();
+    if (!silent) {
+      showToast('Dieser Bereich wurde vom Administrator für dein Konto deaktiviert.');
+    }
+    targetView = allowed.length > 0 ? allowed[0] : '__restricted__';
+  }
+
+  if (currentView === 'tutor' && targetView !== 'tutor' && liveSession?.active) {
     liveSession.stop();
     syncLiveTimer(false, false);
   }
-  currentView = view;
+  if (targetView !== 'settings' && targetView !== '__restricted__') {
+    lastNonSettingsView = targetView;
+  }
+  currentView = targetView;
+
   document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
-    const isAct = btn.dataset.view === view;
+    const isAct = btn.dataset.view === targetView;
     btn.classList.toggle('active', isAct);
     if (isAct) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
+
+  const topSettingsBtn = document.getElementById('btn-topbar-settings');
+  if (topSettingsBtn) {
+    topSettingsBtn.classList.toggle('active', targetView === 'settings');
+    topSettingsBtn.setAttribute('aria-pressed', targetView === 'settings' ? 'true' : 'false');
+  }
+
   const titles = {
     dashboard: 'Lern-Dashboard',
     tutor: 'Live-Sprachtutor (Clara)',
@@ -422,10 +476,16 @@ function setActiveNav(view) {
     srs: 'Wortschatz-Trainer (SRS)',
     assessment: 'Prüfung & Statistik',
     settings: 'Profil & Einstellungen',
-    admin: 'Administrator-Dashboard'
+    admin: 'Administrator-Dashboard',
+    __restricted__: 'Eingeschränkter Zugriff'
   };
   const titleEl = document.getElementById('page-title');
-  if (titleEl) titleEl.textContent = titles[view] || 'DeutschMeister AI';
+  if (titleEl) titleEl.textContent = titles[targetView] || 'DeutschMeister AI';
+
+  if (['tutor', 'modules', 'srs', 'translator', 'assessment'].includes(targetView)) {
+    touchLastActivity(targetView, titles[targetView]);
+  }
+
   closeMobileDrawer();
   renderView();
 }
@@ -452,6 +512,15 @@ function renderView() {
   if (!container) return;
   stopSpeaking();
 
+  if (currentView === '__restricted__' || !isTabAllowed(currentView)) {
+    container.innerHTML = `
+      <section class="card" style="max-width:600px; margin:24px auto; text-align:center; padding:28px;">
+        <h2 class="card-title" style="justify-content:center;">🔐 Bereich nicht freigegeben</h2>
+        <p class="muted">Der Administrator hat den Zugriff auf diesen Bereich für dein Benutzerkonto eingeschränkt. Bitte wende dich an deinen Administrator.</p>
+      </section>`;
+    return;
+  }
+
   if (currentView === 'dashboard') renderDashboard(container);
   else if (currentView === 'tutor') renderTutor(container);
   else if (currentView === 'translator') renderTranslator(container);
@@ -463,30 +532,50 @@ function renderView() {
 }
 
 /* ==========================================================================
-   1. DASHBOARD VIEW
+   1. DASHBOARD VIEW (AUDITED & REORGANIZED — HONEST REAL METRICS ONLY)
    ========================================================================== */
 function renderDashboard(container) {
-  const recs = getPersonalizedRecommendations();
+  const v2 = getV2State();
+  const userName = v2.user?.preferredName || v2.user?.username || '';
+  const recs = getPersonalizedRecommendations().filter((r) => isTabAllowed(r.actionView));
   const weakList = Object.entries(appState.weaknesses).sort((a, b) => b[1].count - a[1].count);
   const completedCount = Object.keys(appState.completedExercises).length;
-  const avgSkill = Math.round(
-    Object.values(appState.skills).reduce((a, b) => a + b, 0) / Object.values(appState.skills).length
-  );
+  const skillEntries = Object.entries(appState.skills || {});
+  const measuredSkills = skillEntries.filter(([, v]) => Number(v) > 0);
+  const avgSkill = measuredSkills.length > 0
+    ? Math.round(measuredSkills.reduce((acc, [, v]) => acc + Number(v), 0) / measuredSkills.length)
+    : null;
+
+  const allVocab = getAllVocabCards();
+  const customVocabCount = (appState.customVocab || []).length;
   const nowTs = Date.now();
-  const dueSrsCount = getAllVocabCards().filter((c) => {
+  const dueSrsCount = allVocab.filter((c) => {
     const meta = appState.srs[c.id];
     return !meta || (meta.nextReview && meta.nextReview <= nowTs);
   }).length;
+  const masteredSrsCount = Object.values(appState.srs || {}).filter((m) => (m?.repetitions || 0) >= 2).length;
+  const reportsCount = Array.isArray(v2.reports) ? v2.reports.length : 0;
+  const latestReport = reportsCount > 0 ? v2.reports[0] : null;
 
-  const goalPct = Math.min(100, Math.round((appState.todayMinutes / Math.max(1, appState.dailyGoalMinutes || 20)) * 100));
-  const skillEntries = Object.entries(appState.skills || {});
+  const goalPct = Math.min(100, Math.round((appState.todayMinutes / Math.max(1, appState.dailyGoalMinutes || 15)) * 100));
+  const canResume = appState.lastActivity && isTabAllowed(appState.lastActivity.view);
+  const canTutor = isTabAllowed('tutor');
+  const canAssessment = isTabAllowed('assessment');
+  const canSrs = isTabAllowed('srs');
+  const canModules = isTabAllowed('modules');
 
   container.innerHTML = `
     <div class="card card-hero" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
       <div style="flex:1 1 320px;">
-        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Empfohlener nächster Schritt · CEFR ${esc(appState.level)}</div>
-        <h2 class="card-title" style="font-size:1.15rem;">Starte jetzt eine echte Live-Deutschstunde mit Clara</h2>
-        <div class="muted">Freies Gespräch ohne Themenzwang, 8-Zustands-Sprachstudio, sofortige Unterbrechung &amp; Grammatik-Coaching.</div>
+        <div class="badge badge-accent" style="margin-bottom:6px;">🎓 ${userName ? `Willkommen zurück, ${esc(userName)}` : 'Lernübersicht'} · CEFR ${esc(appState.level)}</div>
+        <h2 class="card-title" style="font-size:1.15rem;">${
+          canResume
+            ? `Weiterlernen: ${esc(appState.lastActivity.label)}`
+            : canTutor
+              ? 'Bereit für deine nächste Deutsch-Einheit?'
+              : 'Dein persönlicher Deutsch-Lernplan'
+        }</h2>
+        <div class="muted">Markiere oder tippe ein beliebiges deutsches Wort in der App an, um das Kontext-Wörterbuch (DE · AR · EN) zu öffnen.</div>
         <div class="goal-progress-wrap">
           <div class="goal-progress-meta">
             <span>Tagesziel: <strong>${appState.todayMinutes} / ${appState.dailyGoalMinutes} Min.</strong></span>
@@ -498,8 +587,9 @@ function renderDashboard(container) {
         </div>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch starten</button>
-        <button type="button" class="btn btn-outline rec-go-btn" data-view="assessment" data-mod="">🎯 Prüfungsstudio</button>
+        ${canResume ? `<button type="button" class="btn btn-primary rec-go-btn" data-view="${esc(appState.lastActivity.view)}" data-mod="">▶ Fortsetzen</button>` : ''}
+        ${canTutor ? `<button type="button" class="btn ${canResume ? 'btn-outline' : 'btn-primary'}" id="dash-hero-live">🎙️ Live-Gespräch</button>` : ''}
+        ${canAssessment ? `<button type="button" class="btn btn-outline rec-go-btn" data-view="assessment" data-mod="">🎯 Prüfungsstudio</button>` : ''}
       </div>
     </div>
 
@@ -507,7 +597,7 @@ function renderDashboard(container) {
       <div class="card">
         <div class="muted">CEFR-Niveau</div>
         <div class="kpi-value" style="color:var(--primary);">${esc(appState.level)}</div>
-        <div class="muted">${appState.placementDone ? 'Per Einstufungstest' : 'Manuell gewählt'}</div>
+        <div class="muted">${appState.placementDone ? 'Per Einstufungstest bestätigt' : 'Manuell gewählt (Test offen)'}</div>
       </div>
       <div class="card">
         <div class="muted">Lernserie &amp; XP</div>
@@ -515,8 +605,8 @@ function renderDashboard(container) {
         <div class="muted">Heute: ${appState.todayMinutes} / ${appState.dailyGoalMinutes} Min.</div>
       </div>
       <div class="card">
-        <div class="muted">Gesamtbeherrschung</div>
-        <div class="kpi-value" style="color:var(--accent);">${avgSkill}%</div>
+        <div class="muted">Gemessene Beherrschung</div>
+        <div class="kpi-value" style="color:var(--accent);">${avgSkill !== null ? `${avgSkill}%` : 'Noch offen'}</div>
         <div class="muted">${completedCount} Übungen · ${appState.conversationHistory.length} Gespräche</div>
       </div>
       <div class="card">
@@ -529,96 +619,119 @@ function renderDashboard(container) {
               : myUsageQuota.dailyAiCallsLimit > 0
                 ? `⚡ KI heute: ${myUsageQuota.todayCalls} / ${myUsageQuota.dailyAiCallsLimit}`
                 : `⚡ KI heute: ${myUsageQuota.todayCalls} (Unbegrenzt)`
-            : `${appState.revisionQueue.length} offene Korrekturen`
+            : `${customVocabCount} eigene Wörter · ${appState.revisionQueue.length} Korrekturen`
         }</div>
       </div>
     </div>
 
-    <section class="card" style="margin-bottom:16px;" aria-label="CEFR Kompetenzprofil">
-      <div class="card-header">
-        <h2 class="card-title">📊 CEFR-Kompetenzprofil (${esc(appState.level)})</h2>
-        <span class="badge">Durchschnitt: ${avgSkill}%</span>
-      </div>
-      <div class="skill-bars-grid">
-        ${skillEntries
-          .map(
-            ([sk, val]) => `
-          <div class="skill-bar-row">
-            <div class="skill-bar-head"><span>${esc(sk)}</span><span>${Math.round(val)}%</span></div>
-            <div class="goal-progress-track" role="progressbar" aria-valuenow="${Math.round(val)}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(sk)}">
-              <div class="goal-progress-fill" style="width:${Math.min(100, Math.round(val))}%; background:${val >= 75 ? 'var(--success)' : val >= 45 ? 'var(--primary)' : 'var(--cta)'};"></div>
-            </div>
-          </div>`
-          )
-          .join('')}
-      </div>
-    </section>
+    <div class="grid-2" style="margin-bottom:16px;">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">🧭 Empfohlene nächste Schritte &amp; Lernziel</h2>
+          <span class="badge">Adaptiv · ${esc(appState.level)}</span>
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; align-items:center;">
+          <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1 1 240px; min-width:0; width:100%;" aria-label="Persönliches Lernziel" />
+          <button type="button" class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
+        </div>
+        ${helpBlock(
+          'Recommendations adapt to your real completed exercises, detected weaknesses, and due SRS vocabulary.',
+          'تتكيف التوصيات تلقائيًا مع تمارينك الفعلية ونقاط الضعف المرصودة والمفردات المستحقة.'
+        )}
+        <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
+          ${
+            recs.length === 0
+              ? `<p class="muted">Alle verfügbaren Lernbereiche sind aktuell auf dem neuesten Stand.</p>`
+              : recs
+                  .map(
+                    (r) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:11px; border:1px solid var(--border); border-radius:10px;">
+                  <div>
+                    <div style="font-weight:700; font-size:0.93rem;">${esc(r.titleDe)}</div>
+                    <div class="muted">${esc(r.reasonDe)}</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-primary rec-go-btn" data-view="${esc(r.actionView)}" data-mod="${esc(r.moduleId || '')}">
+                    Starten →
+                  </button>
+                </div>`
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
+
+      <section class="card" aria-label="CEFR Kompetenzprofil">
+        <div class="card-header">
+          <h2 class="card-title">📊 CEFR-Kompetenzprofil (${esc(appState.level)})</h2>
+          ${canAssessment ? `<button type="button" class="btn btn-sm btn-outline" id="dash-go-assessment">Einstufungstest</button>` : `<span class="badge">${measuredSkills.length}/${skillEntries.length} gemessen</span>`}
+        </div>
+        <p class="muted" style="margin-top:0; font-size:0.84rem;">
+          ${
+            measuredSkills.length === 0
+              ? 'Noch keine Fertigkeit gemessen — Werte erscheinen erst nach echten Übungen, Gesprächen oder Tests (keine Schätzwerte).'
+              : `Durchschnitt aus ${measuredSkills.length} gemessenen Fertigkeiten: <strong>${avgSkill}%</strong>.`
+          }
+        </p>
+        <div class="skill-bars-grid">
+          ${skillEntries
+            .map(([sk, val]) => {
+              const num = Number(val) || 0;
+              return `
+            <div class="skill-bar-row">
+              <div class="skill-bar-head"><span>${esc(sk)}</span><span class="${num === 0 ? 'muted' : ''}">${num > 0 ? `${Math.round(num)}%` : 'Offen'}</span></div>
+              <div class="goal-progress-track" role="progressbar" aria-valuenow="${Math.round(num)}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(sk)}">
+                <div class="goal-progress-fill" style="width:${Math.min(100, Math.round(num))}%; background:${num >= 75 ? 'var(--success)' : num >= 45 ? 'var(--primary)' : 'var(--cta)'};"></div>
+              </div>
+            </div>`;
+            })
+            .join('')}
+        </div>
+      </section>
+    </div>
 
     <div class="grid-2" style="margin-bottom:16px;">
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Personalisierter Lernpfad &amp; Lernziel</h2>
-          <span class="badge">Adaptiv · ${esc(appState.level)}</span>
+          <h2 class="card-title">📚 Wortschatz &amp; Prüfungsvorbereitung</h2>
+          <span class="badge">${allVocab.length} Karten</span>
         </div>
-        <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; align-items:center;">
-          <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1 1 260px; min-width:0; width:100%;" aria-label="Persönliches Lernziel" />
-          <button type="button" class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
+        <div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; margin-bottom:12px;">
+          <div style="padding:10px; border:1px solid var(--border); border-radius:10px;">
+            <div class="muted" style="font-size:0.78rem;">Eigene Wörter</div>
+            <div style="font-weight:800; font-size:1.15rem;">${customVocabCount}</div>
+          </div>
+          <div style="padding:10px; border:1px solid var(--border); border-radius:10px;">
+            <div class="muted" style="font-size:0.78rem;">SRS gefestigt</div>
+            <div style="font-weight:800; font-size:1.15rem;">${masteredSrsCount}</div>
+          </div>
+          <div style="padding:10px; border:1px solid var(--border); border-radius:10px;">
+            <div class="muted" style="font-size:0.78rem;">Berichte</div>
+            <div style="font-weight:800; font-size:1.15rem;">${reportsCount}</div>
+          </div>
         </div>
-        ${helpBlock(
-          'Your daily German path adapts automatically based on placement results, weak skills, and due vocabulary.',
-          'يتكيّف مسارك اليومي تلقائيًا بناءً على نتائج اختبار تحديد المستوى ونقاط الضعف والمفردات المستحقة.'
-        )}
-        <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
-          ${recs
-            .map(
-              (r) => `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px; border:1px solid var(--border); border-radius:10px;">
-              <div>
-                <div style="font-weight:700; font-size:0.94rem;">${esc(r.titleDe)}</div>
-                <div class="muted">${esc(r.reasonDe)}</div>
-              </div>
-              <button type="button" class="btn btn-sm btn-primary rec-go-btn" data-view="${esc(r.actionView)}" data-mod="${esc(r.moduleId || '')}">
-                Starten →
-              </button>
-            </div>`
-            )
-            .join('')}
+        <div class="muted" style="font-size:0.85rem; margin-bottom:10px;">
+          ${
+            latestReport
+              ? `Letzte Sitzungsauswertung: <strong>${esc(latestReport.scenario || 'Gespräch')}</strong> (${latestReport.overallScore ?? '—'}/100).`
+              : 'Schließe Prüfungsaufgaben oder ein Live-Gespräch ab, um deinen Prüfungsfortschritt hier zu verfolgen.'
+          }
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${canSrs ? `<button type="button" class="btn btn-sm btn-outline rec-go-btn" data-view="srs" data-mod="">🧠 Wortschatz üben</button>` : ''}
+          ${canModules ? `<button type="button" class="btn btn-sm btn-outline rec-go-btn" data-view="modules" data-mod="">📚 Zu den Modulen</button>` : ''}
         </div>
       </section>
 
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Fortschritt nach Sprachfertigkeit</h2>
-          <button type="button" class="btn btn-sm btn-outline" id="dash-go-assessment">Einstufungstest</button>
-        </div>
-        ${Object.entries(appState.skills)
-          .map(
-            ([skill, val]) => `
-          <div class="skill-row">
-            <div class="skill-row-head">
-              <span>${esc(skill)}</span>
-              <span>${val}%</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill" style="width:${val}%"></div>
-            </div>
-          </div>`
-          )
-          .join('')}
-      </section>
-    </div>
-
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Wiederkehrende Grammatik-Schwächen</h2>
-          <span class="badge badge-warn">${weakList.length} aktiv</span>
+          <h2 class="card-title">🛠️ Offene Korrekturen &amp; Grammatik-Fokus</h2>
+          <span class="badge badge-warn">${weakList.length} Muster · ${appState.revisionQueue.length} offen</span>
         </div>
         ${
           weakList.length === 0
-            ? `<p class="muted">Noch keine wiederkehrenden Fehler protokolliert. Starte ein Live-Gespräch — jede Korrektur wird hier automatisch ausgewertet.</p>`
+            ? `<p class="muted">Noch keine wiederkehrenden Fehler protokolliert. Sobald du sprichst oder schreibst, erscheinen erkannte Muster hier automatisch.</p>`
             : weakList
-                .slice(0, 5)
+                .slice(0, 4)
                 .map(
                   ([cat, info]) => `
               <div class="correction-card">
@@ -632,33 +745,35 @@ function renderDashboard(container) {
                 .join('')
         }
       </section>
-
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Letzte Live-Gespräche &amp; Aktivitäten</h2>
-          <span class="badge">${appState.conversationHistory.length} gespeichert</span>
-        </div>
-        ${
-          appState.conversationHistory.length === 0
-            ? `<p class="muted">Noch keine abgeschlossenen Live-Gespräche. Nach dem Beenden einer Sitzung erscheint dein Verlauf hier.</p>`
-            : `<div style="display:flex; flex-direction:column; gap:8px;">
-                ${appState.conversationHistory
-                  .slice(0, 5)
-                  .map(
-                    (h) => `
-                  <div class="history-row">
-                    <div>
-                      <strong>${esc(h.scenario)}</strong>
-                      <div class="muted">${esc(h.date || '')} · ${h.turns} Beiträge</div>
-                    </div>
-                    <span class="badge ${h.corrections > 0 ? 'badge-warn' : 'badge-success'}">${h.corrections} Korrekturen</span>
-                  </div>`
-                  )
-                  .join('')}
-              </div>`
-        }
-      </section>
     </div>
+
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">🕒 Letzte Live-Gespräche &amp; Sitzungen</h2>
+        <span class="badge">${appState.conversationHistory.length} gespeichert</span>
+      </div>
+      ${
+        appState.conversationHistory.length === 0
+          ? `<p class="muted">Noch keine abgeschlossenen Live-Gespräche. Nach dem Beenden einer Sitzung erscheint dein echter Verlauf hier.</p>`
+          : `<div style="display:flex; flex-direction:column; gap:8px;">
+              ${appState.conversationHistory
+                .slice(0, 5)
+                .map((h) => {
+                  const corrCnt = Number(h.correctionsCount ?? h.corrections ?? 0);
+                  const dateLabel = h.date ? new Date(h.date).toLocaleDateString('de-DE') : '';
+                  return `
+                <div class="history-row">
+                  <div>
+                    <strong>${esc(h.scenario)}</strong>
+                    <div class="muted">${esc(dateLabel)} · ${h.turns} Beiträge</div>
+                  </div>
+                  <span class="badge ${corrCnt > 0 ? 'badge-warn' : 'badge-success'}">${corrCnt} Korrekturen</span>
+                </div>`;
+                })
+                .join('')}
+            </div>`
+      }
+    </section>
   `;
 
   container.querySelector('#dash-hero-live')?.addEventListener('click', () => setActiveNav('tutor'));
@@ -668,6 +783,7 @@ function renderDashboard(container) {
     if (val) {
       appState.learningGoal = val;
       saveState();
+      syncPreferencesToServer();
       showToast('✅ Lernziel gespeichert!');
     }
   });
@@ -2437,17 +2553,20 @@ function renderSettings(container) {
   container.querySelector('#set-daily-goal')?.addEventListener('input', (e) => {
     appState.dailyGoalMinutes = Number(e.target.value);
     saveState();
+    syncPreferencesToServer();
     const v = container.querySelector('#set-goal-val');
     if (v) v.textContent = String(appState.dailyGoalMinutes);
   });
   container.querySelector('#set-corr-mode')?.addEventListener('change', (e) => {
     appState.correctionMode = e.target.value;
     saveState();
-    showToast('Korrekturmodus gespeichert.');
+    syncPreferencesToServer(true);
+    showToast('✅ Korrekturmodus gespeichert.');
   });
   container.querySelector('#set-speech-rate')?.addEventListener('input', (e) => {
     appState.speechRate = Number(e.target.value);
     saveState();
+    syncPreferencesToServer();
     const v = container.querySelector('#set-rate-val');
     if (v) v.textContent = `${appState.speechRate}×`;
   });
@@ -2455,18 +2574,21 @@ function renderSettings(container) {
     appState.fontScale = e.target.value;
     saveState();
     applyAccessibilityPrefs();
-    showToast('Textgröße angepasst.');
+    syncPreferencesToServer(true);
+    showToast('✅ Textgröße gespeichert.');
   });
   container.querySelector('#set-toggle-motion')?.addEventListener('click', () => {
     appState.reducedMotion = !appState.reducedMotion;
     saveState();
     applyAccessibilityPrefs();
+    syncPreferencesToServer(true);
     renderView();
   });
   container.querySelector('#set-toggle-theme')?.addEventListener('click', () => {
     appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
     saveState();
     applyTheme(appState.theme);
+    syncPreferencesToServer(true);
     renderView();
   });
   container.querySelector('#set-install-pwa')?.addEventListener('click', async () => {
@@ -2494,6 +2616,10 @@ function bootstrap() {
   applyTheme(appState.theme);
   applyAccessibilityPrefs();
   initEmbedMode();
+  initWordLookup({
+    showToast,
+    speakText: (txt) => speakGerman(txt, appState.speechRate)
+  });
 
   const levelEl = document.getElementById('select-level');
   if (levelEl) {
@@ -2501,6 +2627,7 @@ function bootstrap() {
     levelEl.addEventListener('change', (e) => {
       appState.level = e.target.value;
       saveState();
+      syncPreferencesToServer(true);
       if (currentView === 'tutor') initScenarioChat(selectedScenarioId);
       renderView();
       showToast(`CEFR-Niveau auf ${appState.level} umgestellt.`);
@@ -2513,6 +2640,7 @@ function bootstrap() {
     langEl.addEventListener('change', (e) => {
       appState.helpLang = e.target.value;
       saveState();
+      syncPreferencesToServer(true);
       renderView();
     });
   }
@@ -2521,9 +2649,25 @@ function bootstrap() {
     appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
     saveState();
     applyTheme(appState.theme);
+    syncPreferencesToServer(true);
+    if (currentView === 'settings') renderView();
   });
 
-  document.getElementById('btn-topbar-settings')?.addEventListener('click', () => setActiveNav('settings'));
+  // Topbar Settings control beside Night/Day toggle: opens Settings cleanly or toggles back
+  const topSettingsBtn = document.getElementById('btn-topbar-settings');
+  if (topSettingsBtn) {
+    topSettingsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (currentView === 'settings') {
+        const backTarget = isTabAllowed(lastNonSettingsView) ? lastNonSettingsView : getAllowedTabs()[0] || 'dashboard';
+        setActiveNav(backTarget);
+      } else {
+        setActiveNav('settings');
+      }
+      document.getElementById('view-container')?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    });
+  }
 
   document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
     const sb = document.getElementById('sidebar');
@@ -2588,25 +2732,42 @@ function bootstrap() {
   // Render immediately without blocking on backend cold-start (supports ?view=tutor deep-link)
   const requestedView = new URLSearchParams(window.location.search).get('view');
   const validViews = new Set(['dashboard', 'tutor', 'translator', 'modules', 'srs', 'assessment', 'settings', 'admin']);
-  setActiveNav(validViews.has(requestedView) ? requestedView : 'dashboard');
+  setActiveNav(validViews.has(requestedView) ? requestedView : 'dashboard', { silent: true });
   detectBackendStatus().catch(() => {});
   initV2Client({
     showToast,
     onAuthChange: (sess) => {
       if (sess.authenticated && sess.user) {
         appState = setCurrentUserId(sess.user.id);
-        if (sess.user.cefrLevel && !appState.placementDone) {
-          appState.level = sess.user.cefrLevel;
-          saveState();
-        }
+        const prefs = sess.user.preferences || {};
+        if (sess.user.cefrLevel) appState.level = sess.user.cefrLevel;
+        if (sess.user.helpLang) appState.helpLang = sess.user.helpLang;
+        if (sess.user.learningGoal) appState.learningGoal = sess.user.learningGoal;
+        if (prefs.theme) appState.theme = prefs.theme;
+        if (prefs.fontScale) appState.fontScale = prefs.fontScale;
+        if (typeof prefs.reducedMotion === 'boolean') appState.reducedMotion = prefs.reducedMotion;
+        if (typeof prefs.speechRate === 'number') appState.speechRate = prefs.speechRate;
+        if (typeof prefs.dailyGoalMinutes === 'number') appState.dailyGoalMinutes = prefs.dailyGoalMinutes;
+        if (prefs.correctionMode) appState.correctionMode = prefs.correctionMode;
+        saveState();
+
+        applyTheme(appState.theme);
+        applyAccessibilityPrefs();
         const lvlEl = document.getElementById('select-level');
         if (lvlEl) lvlEl.value = appState.level;
+        const hEl = document.getElementById('select-help-lang');
+        if (hEl) hEl.value = appState.helpLang;
         initScenarioChat(selectedScenarioId);
       } else {
         appState = setCurrentUserId('guest');
         if (currentView === 'admin') currentView = 'dashboard';
       }
-      renderView();
+      syncAccountUiChrome();
+      if (!isTabAllowed(currentView)) {
+        setActiveNav(getAllowedTabs()[0] || '__restricted__', { silent: true });
+      } else {
+        renderView();
+      }
     }
   }).catch(() => {});
 }

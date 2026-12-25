@@ -7,7 +7,7 @@ import { handleLiveKitTokenRequest } from './api/livekit-token.js';
 import { handleRealtimeSessionRequest } from './api/realtime-session.js';
 import { handleTtsRequest } from './api/tts.js';
 import { handleV2ApiRequest } from './lib/v2-router.js';
-import { authenticateRequest } from './lib/auth.js';
+import { authenticateRequest, userHasTabAccess } from './lib/auth.js';
 import { buildContinuityContext, getUserMemory } from './lib/memory-engine.js';
 import { ensureStorageInitialized, readUserRecord, writeUserRecord } from './lib/storage.js';
 
@@ -73,6 +73,8 @@ function isV2ApiPath(pathname) {
     pathname.startsWith('/api/reports/') ||
     pathname === '/api/feedback' ||
     pathname === '/api/tutor-routed' ||
+    pathname === '/api/word-lookup' ||
+    pathname.startsWith('/api/usage/') ||
     pathname.startsWith('/api/users/') ||
     pathname.startsWith('/api/admin/')
   );
@@ -141,6 +143,23 @@ export function createServer() {
       }
       try {
         const rawBody = await readJsonBody(req);
+        const auth = await authenticateRequest(req, process.env);
+        if (auth?.user) {
+          const reqMode = String(rawBody?.mode || 'chat');
+          const reqTabs =
+            reqMode === 'translate'
+              ? ['translator']
+              : reqMode === 'exam-generate'
+                ? ['assessment']
+                : reqMode === 'word-lookup'
+                  ? ['dashboard', 'tutor', 'modules', 'srs', 'translator', 'assessment']
+                  : ['tutor'];
+          if (!reqTabs.some((t) => userHasTabAccess(auth.user, t))) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ mode: 'forbidden', code: 'TAB_ACCESS_DENIED', error: 'Zugriff verweigert: Dieser Bereich wurde vom Administrator für dein Konto deaktiviert.' }));
+            return;
+          }
+        }
         const body = await enrichLearnerProfileFromSession(req, rawBody);
         const result = await handleTutorRequest(body, process.env);
         res.writeHead(result.status);
@@ -166,6 +185,12 @@ export function createServer() {
       }
       try {
         const rawBody = await readJsonBody(req);
+        const auth = await authenticateRequest(req, process.env);
+        if (auth?.user && !userHasTabAccess(auth.user, 'tutor')) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ mode: 'forbidden', code: 'TAB_ACCESS_DENIED', error: 'Zugriff verweigert: Der Live-Sprachtutor wurde vom Administrator deaktiviert.' }));
+          return;
+        }
         const body = await enrichLearnerProfileFromSession(req, rawBody);
         await streamTutorSse(body, res, process.env);
       } catch (err) {

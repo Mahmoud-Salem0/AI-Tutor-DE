@@ -1,5 +1,5 @@
-import { authenticateRequest } from '../lib/auth.js';
-import { checkUserAiQuota, recordPersistentProviderUsage, recordUserAiUsage } from '../lib/storage.js';
+import { authenticateRequest, userHasTabAccess } from '../lib/auth.js';
+import { checkUserAiQuota, logSystemEvent, recordPersistentProviderUsage, recordUserAiUsage } from '../lib/storage.js';
 import { checkRateLimit, getBackendCapabilities, handleTutorRequest } from '../lib/tutor-core.js';
 
 export default async function handler(req, res) {
@@ -19,12 +19,34 @@ export default async function handler(req, res) {
     return res.status(429).json({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' });
   }
 
-  // Enforce per-user AI quota when authenticated
+  // Enforce per-user tab authorization & AI quota when authenticated
   let authUserId = null;
   try {
     const auth = await authenticateRequest(req, process.env);
     if (auth?.user?.id) {
       authUserId = auth.user.id;
+      const reqMode = String(req.body?.mode || 'chat');
+      const reqTabs =
+        reqMode === 'translate'
+          ? ['translator']
+          : reqMode === 'exam-generate'
+            ? ['assessment']
+            : reqMode === 'word-lookup'
+              ? ['dashboard', 'tutor', 'modules', 'srs', 'translator', 'assessment']
+              : ['tutor'];
+      if (!reqTabs.some((t) => userHasTabAccess(auth.user, t))) {
+        await logSystemEvent({
+          actorUserId: authUserId,
+          action: 'tab_access_denied',
+          targetId: `/api/tutor:${reqMode}`,
+          metadata: { requiredTabs: reqTabs, allowedTabs: auth.user.allowedTabs || [] }
+        });
+        return res.status(403).json({
+          mode: 'forbidden',
+          code: 'TAB_ACCESS_DENIED',
+          error: 'Zugriff verweigert: Dieser Bereich wurde vom Administrator für dein Konto deaktiviert.'
+        });
+      }
       const quota = await checkUserAiQuota(authUserId);
       if (!quota.allowed) {
         return res.status(quota.status || 429).json({

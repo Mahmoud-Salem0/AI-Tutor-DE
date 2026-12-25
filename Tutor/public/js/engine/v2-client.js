@@ -47,8 +47,45 @@ async function apiJson(url, opts = {}) {
   return { ok: resp.ok, status: resp.status, json };
 }
 
+export const ALL_APP_TABS = ['dashboard', 'tutor', 'modules', 'srs', 'translator', 'assessment', 'settings'];
+
+export const TAB_LABELS = {
+  dashboard: 'Dashboard',
+  tutor: 'Live-Sprachtutor',
+  modules: 'Lernmodule',
+  srs: 'Wortschatz (SRS)',
+  translator: 'Übersetzer & Hilfe',
+  assessment: 'Prüfung & Statistik',
+  settings: 'Profil & Einstellungen'
+};
+
 export function getV2State() {
   return v2Session;
+}
+
+export function getAllowedTabs() {
+  if (!v2Session.authenticated || !v2Session.user) return [...ALL_APP_TABS];
+  if (v2Session.user.role === 'admin') return [...ALL_APP_TABS];
+  return Array.isArray(v2Session.user.allowedTabs) ? v2Session.user.allowedTabs : [...ALL_APP_TABS];
+}
+
+export function isTabAllowed(tabId) {
+  if (tabId === 'admin') return Boolean(v2Session.authenticated && v2Session.user?.role === 'admin');
+  if (!v2Session.authenticated || !v2Session.user) return ALL_APP_TABS.includes(tabId);
+  if (v2Session.user.role === 'admin') return true;
+  return getAllowedTabs().includes(tabId);
+}
+
+export async function saveUserPreferencesToServer(patch) {
+  if (!v2Session.authenticated || !v2Session.user) return { ok: false, offline: true };
+  const res = await apiJson('/api/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  });
+  if (res.ok && res.json?.user) {
+    v2Session.user = res.json.user;
+  }
+  return res;
 }
 
 export function getContinuityPromptBlock() {
@@ -111,9 +148,23 @@ export function syncAccountUiChrome() {
   const adminBtn = document.getElementById('nav-admin-btn');
   const userChip = document.getElementById('sidebar-user-chip');
   const logoutBtn = document.getElementById('btn-logout');
+  const topbarSettingsBtn = document.getElementById('btn-topbar-settings');
 
   const isAdmin = v2Session.authenticated && v2Session.user?.role === 'admin';
   if (adminBtn) adminBtn.classList.toggle('hidden', !isAdmin);
+
+  // Enforce per-user tab visibility across sidebar, mobile nav & topbar settings
+  document.querySelectorAll('.nav-item[data-view], .mnav-item[data-view]').forEach((btn) => {
+    const viewId = btn.dataset.view;
+    if (viewId === 'admin') {
+      btn.classList.toggle('hidden', !isAdmin);
+    } else {
+      btn.classList.toggle('hidden', !isTabAllowed(viewId));
+    }
+  });
+  if (topbarSettingsBtn) {
+    topbarSettingsBtn.classList.toggle('hidden', !isTabAllowed('settings'));
+  }
 
   if (userChip) {
     if (v2Session.authenticated && v2Session.user) {
@@ -167,7 +218,7 @@ export function showAuthGate(initialTab = 'login') {
         <div class="auth-brand-row">
           <div class="brand-logo" aria-hidden="true">DM</div>
           <div>
-            <h2 style="margin:0; font-family:var(--font-display); font-size:1.25rem;">DeutschMeister AI 2.0</h2>
+            <h2 style="margin:0; font-family:var(--font-display); font-size:1.25rem;">DeutschMeister AI v3.1.0</h2>
             <div class="muted">Personalisierte KI-Deutschplattform · Multi-User &amp; Langzeitgedächtnis</div>
           </div>
         </div>
@@ -773,6 +824,7 @@ export async function renderAdminDashboard(container) {
     <div class="card">
       <div class="admin-tabs" role="tablist">
         <button type="button" class="auth-tab ${adminTab === 'users' ? 'active' : ''}" data-atab="users">👥 Benutzer &amp; Kontingente (${users.length})</button>
+        <button type="button" class="auth-tab ${adminTab === 'access' ? 'active' : ''}" data-atab="access">🔐 Tab-Zugriff (7 Tabs)</button>
         <button type="button" class="auth-tab ${adminTab === 'providers' ? 'active' : ''}" data-atab="providers">🤖 KI-Provider &amp; Nutzung (${providers.length})</button>
         <button type="button" class="auth-tab ${adminTab === 'improvements' ? 'active' : ''}" data-atab="improvements">🛠️ Verbesserungen &amp; Logs</button>
         <button type="button" class="auth-tab ${adminTab === 'policies' ? 'active' : ''}" data-atab="policies">🛡️ Richtlinien &amp; Backup</button>
@@ -832,6 +884,60 @@ export async function renderAdminDashboard(container) {
           </table>
         </div>
         <div id="admin-user-inspector" style="margin-top:12px;"></div>`
+          : adminTab === 'access'
+            ? `
+        <div style="margin:12px 0 10px;">
+          <p class="muted" style="margin:0;">Steuere für jedes Benutzerkonto individuell, welche der <strong>7 Hauptbereiche</strong> sichtbar und per API zugänglich sind. Änderungen gelten sofort (Frontend &amp; Backend-Autorisierung). Administratoren behalten stets Vollzugriff.</p>
+        </div>
+        <div class="table-scroll">
+          <table class="v2-table access-matrix-table">
+            <thead>
+              <tr>
+                <th>Benutzer</th>
+                ${ALL_APP_TABS.map((t) => `<th title="${escV2(TAB_LABELS[t])}">${escV2(TAB_LABELS[t])}</th>`).join('')}
+                <th>Vorlagen &amp; Speichern</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${users
+                .map((u) => {
+                  const isRowAdmin = u.role === 'admin';
+                  const allowed = new Set(Array.isArray(u.allowedTabs) ? u.allowedTabs : ALL_APP_TABS);
+                  return `
+                <tr data-perm-uid="${escV2(u.id)}">
+                  <td>
+                    <strong>${escV2(u.preferredName || u.username || u.email)}</strong>
+                    <div class="muted" style="font-size:0.74rem;">${escV2(u.email)} · ${isRowAdmin ? 'Admin (immer voll)' : `${allowed.size}/7 aktiv`}</div>
+                  </td>
+                  ${ALL_APP_TABS.map(
+                    (tabId) => `
+                    <td style="text-align:center;">
+                      <input type="checkbox" class="au-tab-chk" data-uid="${escV2(u.id)}" data-tab="${escV2(tabId)}" ${isRowAdmin || allowed.has(tabId) ? 'checked' : ''} ${isRowAdmin ? 'disabled' : ''} aria-label="${escV2(TAB_LABELS[tabId])} für ${escV2(u.email)}" />
+                    </td>`
+                  ).join('')}
+                  <td style="min-width:210px;">
+                    ${
+                      isRowAdmin
+                        ? `<span class="badge badge-accent">Admin-Vollzugriff</span>`
+                        : `<div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                             <select class="au-preset-sel" data-uid="${escV2(u.id)}" aria-label="Zugriffs-Vorlage" style="padding:4px 6px; font-size:0.78rem; width:auto;">
+                               <option value="">Vorlage …</option>
+                               <option value="full">Alle 7 Tabs</option>
+                               <option value="core_study">Kern-Lernen (4)</option>
+                               <option value="exam_focus">Prüfungsfokus (5)</option>
+                               <option value="live_tutor">Live-Tutor (5)</option>
+                             </select>
+                             <button type="button" class="btn btn-sm btn-primary au-save-perms" data-uid="${escV2(u.id)}">💾 Speichern</button>
+                             <button type="button" class="btn btn-sm btn-outline au-reset-perms" data-uid="${escV2(u.id)}" title="Standardrechte (alle 7 Tabs) wiederherstellen">↺ Standard</button>
+                           </div>`
+                    }
+                  </td>
+                </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>`
           : adminTab === 'providers'
             ? `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0;">
@@ -1031,6 +1137,46 @@ export async function renderAdminDashboard(container) {
         body: JSON.stringify({ resetToday: true })
       });
       v2Callbacks.showToast?.(res.ok ? '↺ Heutige Nutzung zurückgesetzt.' : 'Fehler.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelectorAll('.au-save-perms').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const checks = Array.from(container.querySelectorAll(`.au-tab-chk[data-uid="${uid}"]`));
+      const allowedTabs = checks.filter((c) => c.checked).map((c) => c.dataset.tab);
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/permissions`, {
+        method: 'PATCH',
+        body: JSON.stringify({ allowedTabs })
+      });
+      v2Callbacks.showToast?.(res.ok ? `🔐 Tab-Zugriff gespeichert (${allowedTabs.length}/7 aktiv).` : res.json?.error || 'Fehler.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelectorAll('.au-preset-sel').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const uid = sel.dataset.uid;
+      const tabPreset = sel.value;
+      if (!tabPreset) return;
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/permissions`, {
+        method: 'PATCH',
+        body: JSON.stringify({ tabPreset })
+      });
+      v2Callbacks.showToast?.(res.ok ? '🔐 Zugriffs-Vorlage angewendet.' : res.json?.error || 'Fehler.');
+      if (res.ok) renderAdminDashboard(container);
+    });
+  });
+
+  container.querySelectorAll('.au-reset-perms').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const res = await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/permissions`, {
+        method: 'PATCH',
+        body: JSON.stringify({ resetDefault: true })
+      });
+      v2Callbacks.showToast?.(res.ok ? '↺ Standard-Berechtigungen (alle 7 Tabs) wiederhergestellt.' : res.json?.error || 'Fehler.');
       if (res.ok) renderAdminDashboard(container);
     });
   });
