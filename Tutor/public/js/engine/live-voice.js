@@ -1,53 +1,49 @@
 /**
- * Ultra-Low-Latency Real-Time Conversational Voice Engine
- *
- * Pipeline optimizations:
- * 1. Adaptive Semantic Endpointing (Smart EOT):
- *    - 520ms on completed utterances / short Q&A (down from 1350ms fixed delay)
- *    - 1850ms grace window on mid-thought pauses / trailing German conjunctions & hesitations
- *    - Instant local handling (<1ms, zero API call) for "Wait" / "Einen Moment" / "Warte bitte"
- * 2. True Token-Level SSE Streaming (/api/tutor-stream):
- *    - Emits Sentence #1 immediately on first punctuation without waiting for full LLM turn
- *    - Automatic network-drop recovery fallback to POST /api/tutor
- * 3. Pipelined Sentence-Level TTS with Parallel Prefetch + Low-Latency Guard:
- *    - Prefetches Sentence #2 neural audio (/api/tts, female German voice "Aoede") while Sentence #1 plays
- *    - 1400ms first-sentence guard seamlessly falls back to natural female German browser voice if TTS cold-starts
- * 4. Calibrated Dual-Gate Real-Time Barge-In Interruption:
- *    - Stops HTML5 <audio>, cancels speechSynthesis, and aborts in-flight SSE/TTS fetches in <30ms
- *    - Calibrates ambient noise floor + 450ms speaker-onset guard to avoid self-echo
- * 5. Per-Stage Latency Telemetry (eotDelayMs, ttfsMs, ttsFirstAudioMs, totalTimeToFirstAudioMs, bargeInStopMs)
+ * Patient Real-Time Conversational Voice Engine (Adaptive EOT + Instant Barge-In)
  */
 
 import { isEmbeddedIframe, pickFemaleGermanVoice, stopSpeaking } from './speech.js';
 
 const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
-// German & English pause/hold commands detected locally in <1ms without calling the LLM
+export const RESPONSE_TIMING_PRESETS = {
+  relaxed: { label: 'Entspannt', baseMs: 5200, completeMs: 4200, shortFragmentMs: 5800, incompleteMs: 6500, slowBonusMs: 1200, maxMs: 8500 },
+  normal: { label: 'Normal', baseMs: 4200, completeMs: 3400, shortFragmentMs: 4600, incompleteMs: 5200, slowBonusMs: 1000, maxMs: 7000 },
+  fast: { label: 'Schnell', baseMs: 2000, completeMs: 1400, shortFragmentMs: 2500, incompleteMs: 3000, slowBonusMs: 600, maxMs: 4200 }
+};
+
 const HOLD_COMMAND_RE =
   /^(?:wait|wait a second|wait a moment|hold on|one moment|just a second|warte|warte bitte|warte mal|warte kurz|einen moment|einen moment bitte|moment|moment mal|moment bitte|kurz warten|stopp|stop|halt|kurze pause)[.!?…\s]*$/i;
 
-// Trailing German hesitations / connectors indicating the speaker is still thinking mid-clause
 const MID_THOUGHT_TAIL_RE =
-  /(?:ähm|äh|öhm|hm|also|weil|dass|daß|und|oder|aber|denn|sondern|wenn|obwohl|ob|damit|bevor|nachdem|während|falls|sobald|als|wie|wo|wer|was|deshalb|deswegen|trotzdem|außerdem|jedoch|nämlich|ich meine|ich glaube|ich denke|zum beispiel|na ja|sozusagen|eigentlich|,)\s*$/i;
+  /(?:\b(?:ähm|äh|öhm|hm|hmm|mhm|also|weil|dass|daß|und|oder|aber|denn|sondern|wenn|obwohl|ob|damit|bevor|nachdem|während|falls|sobald|als|wie|wo|wer|was|deshalb|deswegen|trotzdem|außerdem|jedoch|nämlich|trotz|ich meine|ich glaube|ich denke|zum beispiel|na ja|sozusagen|eigentlich|quasi|der|die|das|den|dem|des|ein|eine|einen|einem|einer|eines|mein|meine|meinen|dein|deine|kein|keine|keinen|dieser|diese|dieses|in|im|ins|an|am|ans|auf|aus|bei|beim|mit|nach|seit|von|vom|zu|zum|zur|für|gegen|ohne|um|über|unter|vor|hinter|neben|zwischen|durch|kann|kannst|können|könnte|will|willst|wollen|muss|musst|müssen|müsste|darf|dürfen|soll|sollen|sollte|möchte|möchten|habe|hast|hat|haben|hatte|bin|bist|ist|sind|war|werde|wirst|wird|werden|würde)|,|…|\.\.\.)\s*$/i;
 
 export function isHoldCommand(text) {
   return HOLD_COMMAND_RE.test(String(text || '').trim());
 }
 
-export function computeEndpointDelayMs(text, isFinal = false) {
+export function isIncompleteGermanUtterance(text) {
   const clean = String(text || '').trim();
-  if (!clean) return 1500;
-  if (isHoldCommand(clean)) return 180;
+  if (!clean) return true;
+  if (/[.!?]$/.test(clean) && !/\.\.\.$/.test(clean)) return false;
+  return MID_THOUGHT_TAIL_RE.test(clean);
+}
 
+export function computeEndpointDelayMs(text, isFinal = false, options = {}) {
+  const timingKey = typeof options === 'string' ? options : options?.responseTiming;
+  const preset = RESPONSE_TIMING_PRESETS[timingKey] || RESPONSE_TIMING_PRESETS.normal;
+  const pauseCount = typeof options === 'object' && options ? Math.max(0, Number(options.pauseCount) || 0) : 0;
+  const clean = String(text || '').trim();
+  if (!clean) return preset.baseMs;
+  if (isHoldCommand(clean)) return 180;
   const words = clean.split(/\s+/).filter(Boolean);
-  // Mid-thought hesitation or trailing conjunction -> give generous thinking time
-  if (MID_THOUGHT_TAIL_RE.test(clean)) return 1850;
-  // Very short 1-2 word fragment without terminal punctuation -> wait for continuation
-  if (words.length <= 2 && !/[.!?]$/.test(clean)) return 1250;
-  // Clear completed question or statement with final STT token -> fast 450ms EOT
-  if (/[.!?]$/.test(clean) || (isFinal && words.length >= 3)) return 450;
-  // Normal partial utterance -> 680ms balanced EOT
-  return 680;
+  const hasTerminalPunct = /[.!?]$/.test(clean) && !/\.\.\.$/.test(clean);
+  let delay = preset.baseMs;
+  if (isIncompleteGermanUtterance(clean)) delay = preset.incompleteMs;
+  else if (words.length <= 2 && !hasTerminalPunct) delay = preset.shortFragmentMs;
+  else if (hasTerminalPunct && isFinal && words.length >= 3) delay = preset.completeMs;
+  if (pauseCount >= 1) delay = Math.min(preset.maxMs, delay + Math.min(pauseCount, 2) * preset.slowBonusMs);
+  return delay;
 }
 
 export class LiveVoiceSession {
@@ -73,10 +69,21 @@ export class LiveVoiceSession {
     this.turnBuffer = '';
     this.silenceTimer = null;
     this.lastSpeechActivityAt = 0;
+    this._turnPauseCount = 0;
+    this._isUserSpeakingMic = false;
+    this._lastVoiceEnergyAt = 0;
 
     // Streaming & Pipelined Prefetch TTS Queue
     this.abortController = null;
     this._userAborted = false;
+    this._playbackGen = 0;
+    this._isProcessingTurn = false;
+    this._currentStreamText = '';
+    this._currentTurnCommitted = false;
+    this._activeStreamReader = null;
+    this._interruptedResetTimer = null;
+    this._resumeRecTimer = null;
+    this._pendingAudioResolve = null;
     this.ttsQueue = []; // entries: { text, audioPromise, abortCtrl, isFirst }
     this.isSpeakingTts = false;
     this.autoSpeak = true;
@@ -98,6 +105,7 @@ export class LiveVoiceSession {
     this.helpLang = 'de';
     this.correctionMode = 'immediate';
     this.speechRate = 0.98;
+    this.responseTiming = 'normal';
     this.voiceName = '';
     this.learnerWeaknesses = [];
     this.continuityContext = '';
@@ -295,30 +303,42 @@ export class LiveVoiceSession {
       const rms = Math.sqrt(sum / dataArray.length);
       this.cb.onAudioLevel?.(rms, dataArray);
 
-      // Adapt ambient noise floor while listening quietly
-      if (this.state === 'listening' && !this.isSpeakingTts && rms < 0.06) {
-        this.noiseFloorRms = this.noiseFloorRms * 0.96 + rms * 0.04;
-      }
-
-      // Calibrated Dual-Gate Barge-In: allows user to interrupt by speaking naturally
-      // while avoiding false self-echo from speakers (450ms onset guard + sustained energy)
-      if (!this.paused && this.transport === 'streaming-vad' && this.isSpeakingTts) {
-        const elapsedSinceSpeak = Date.now() - this.speakingStartedAt;
-        const bargeThreshold = Math.max(0.11, this.noiseFloorRms * 3.2);
-        if (elapsedSinceSpeak > 450 && rms > bargeThreshold) {
-          this.bargeInFrames += 1;
-          if (this.bargeInFrames >= 8) {
-            this.bargeInFrames = 0;
-            this.interruptAiSpeech(true);
-          }
-        } else {
-          this.bargeInFrames = Math.max(0, this.bargeInFrames - 1);
-        }
-      }
+      this.processAudioLevel(rms);
 
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
+  }
+
+  processAudioLevel(rms) {
+    if (!this.active || this.paused) return;
+    const now = Date.now();
+    if ((this.state === 'listening' || this.state === 'waiting') && !this.isSpeakingTts && rms < 0.06) {
+      this.noiseFloorRms = this.noiseFloorRms * 0.96 + rms * 0.04;
+    }
+    if (!this.isSpeakingTts && (this.state === 'listening' || this.state === 'waiting' || this.state === 'interrupted')) {
+      const speechThreshold = Math.max(0.035, this.noiseFloorRms * 2.2);
+      if (rms > speechThreshold) {
+        this._isUserSpeakingMic = true;
+        this._lastVoiceEnergyAt = now;
+      } else if (now - this._lastVoiceEnergyAt > 450) {
+        this._isUserSpeakingMic = false;
+      }
+    }
+    const canBargeIn = this.transport === 'streaming-vad' && (this.isSpeakingTts || this.state === 'speaking' || this.state === 'thinking');
+    if (canBargeIn) {
+      const elapsedSinceSpeak = this.isSpeakingTts ? now - this.speakingStartedAt : 9999;
+      const bargeThreshold = Math.max(0.11, this.noiseFloorRms * 3.2);
+      if (elapsedSinceSpeak > 400 && rms > bargeThreshold) {
+        this.bargeInFrames += 1;
+        if (this.bargeInFrames >= 6) {
+          this.bargeInFrames = 0;
+          this.interruptAiSpeech(true);
+        }
+      } else {
+        this.bargeInFrames = Math.max(0, this.bargeInFrames - 1);
+      }
+    }
   }
 
   _pauseRecognitionForSpeech() {
@@ -354,10 +374,25 @@ export class LiveVoiceSession {
 
   interruptAiSpeech(notifyUser = true) {
     const tStop = performance.now();
+    this._playbackGen += 1;
+    clearTimeout(this._interruptedResetTimer);
+    clearTimeout(this._resumeRecTimer);
+    clearTimeout(this._ttsWatchdog);
+    clearTimeout(this.silenceTimer);
+    this.bargeInFrames = 0;
+    this._isProcessingTurn = false;
     if (this.abortController) {
       this._userAborted = true;
       this.abortController.abort();
       this.abortController = null;
+    }
+    if (this._activeStreamReader) {
+      try {
+        this._activeStreamReader.cancel().catch(() => {});
+      } catch {
+        // Ignore
+      }
+      this._activeStreamReader = null;
     }
     for (const item of this.ttsQueue) {
       try {
@@ -367,9 +402,13 @@ export class LiveVoiceSession {
       }
     }
     this.ttsQueue = [];
-    clearTimeout(this._ttsWatchdog);
     this.isSpeakingTts = false;
     this._activeUtt = null;
+    if (this._pendingAudioResolve) {
+      const res = this._pendingAudioResolve;
+      this._pendingAudioResolve = null;
+      res(false);
+    }
     if (this._audioEl) {
       try {
         this._audioEl.pause();
@@ -386,25 +425,61 @@ export class LiveVoiceSession {
       }
       this._currentAudioUrl = '';
     }
+    if (this.dc?.readyState === 'open') {
+      try {
+        this.dc.send(JSON.stringify({ type: 'response.cancel' }));
+      } catch {
+        // Ignore
+      }
+    }
     stopSpeaking();
     const stopMs = Math.round((performance.now() - tStop) * 10) / 10;
     if (this.lastMetrics) {
       this.lastMetrics.bargeInStopMs = stopMs;
     }
+    const partialSpoken = String(this._currentStreamText || '').trim();
+    if (notifyUser && partialSpoken && !this._currentTurnCommitted) {
+      this._currentTurnCommitted = true;
+      this.history.push({ role: 'assistant', text: `${partialSpoken} [unterbrochen]` });
+      this.cb.onAssistantInterrupted?.({ partialText: partialSpoken, stopMs });
+    }
+    this._currentStreamText = '';
     if (notifyUser) {
       this.cb.onBargeIn?.(stopMs);
       if (this.active && !this.paused) {
         this.waitingForUser = false;
         this.setState('interrupted', 'Unterbrochen — ich höre dir sofort zu!');
-        this._resumeRecognitionAfterSpeech(120);
-        setTimeout(() => {
+        this._resumeRecognitionAfterSpeech(40);
+        this._interruptedResetTimer = setTimeout(() => {
           if (this.active && !this.paused && this.state === 'interrupted') {
             this.setState('listening', 'Ich höre zu — sprich einfach weiter!');
           }
-        }, 650);
+        }, 350);
       }
     }
     return stopMs;
+  }
+
+  _scheduleEndpointCommit(liveText, delayMs) {
+    clearTimeout(this.silenceTimer);
+    this.silenceTimer = setTimeout(() => {
+      if (!this.active || this.paused || this.isSpeakingTts) return;
+      if (this._isUserSpeakingMic || (this._lastVoiceEnergyAt > 0 && Date.now() - this._lastVoiceEnergyAt < 900)) {
+        this._scheduleEndpointCommit(this.turnBuffer.trim() || liveText, 1200);
+        return;
+      }
+      const finalTurn = this.turnBuffer.trim() || liveText;
+      if (finalTurn) {
+        this.turnBuffer = '';
+        this._turnPauseCount = 0;
+        this.cb.onInterimTranscript?.('');
+        if (isHoldCommand(finalTurn)) {
+          this.enterHoldWaitMode();
+          return;
+        }
+        this._processUserTurn(finalTurn, delayMs);
+      }
+    }, delayMs);
   }
 
   _startContinuousRecognition() {
@@ -439,38 +514,35 @@ export class LiveVoiceSession {
       const liveText = `${this.turnBuffer} ${interim}`.trim();
       if (!liveText) return;
 
-      this.lastSpeechActivityAt = performance.now();
+      const nowPerf = performance.now();
+      if (this.lastSpeechActivityAt > 0 && this.turnBuffer && nowPerf - this.lastSpeechActivityAt > 1200) {
+        this._turnPauseCount += 1;
+      }
+      this.lastSpeechActivityAt = nowPerf;
       this.cb.onInterimTranscript?.(liveText);
 
       // Immediate zero-latency check for "Wait" / "Einen Moment" / "Warte bitte"
       if (isHoldCommand(liveText)) {
         clearTimeout(this.silenceTimer);
         this.turnBuffer = '';
+        this._turnPauseCount = 0;
         this.cb.onInterimTranscript?.('');
         this.enterHoldWaitMode();
         return;
       }
 
-      // If user was in "waiting" hold mode and now starts a real sentence, exit hold mode
-      if (this.waitingForUser) {
+      // If user was in "waiting" hold mode or "interrupted" and starts speaking, enter listening
+      if (this.waitingForUser || this.state === 'interrupted') {
         this.waitingForUser = false;
+        clearTimeout(this._interruptedResetTimer);
         this.setState('listening', 'Ich höre dir wieder zu …');
       }
 
-      const delayMs = computeEndpointDelayMs(liveText, hadFinal && !interim.trim());
-      clearTimeout(this.silenceTimer);
-      this.silenceTimer = setTimeout(() => {
-        const finalTurn = this.turnBuffer.trim() || liveText;
-        if (finalTurn && this.active && !this.paused && !this.isSpeakingTts) {
-          this.turnBuffer = '';
-          this.cb.onInterimTranscript?.('');
-          if (isHoldCommand(finalTurn)) {
-            this.enterHoldWaitMode();
-            return;
-          }
-          this._processUserTurn(finalTurn, delayMs);
-        }
-      }, delayMs);
+      const delayMs = computeEndpointDelayMs(liveText, hadFinal && !interim.trim(), {
+        responseTiming: this.responseTiming,
+        pauseCount: this._turnPauseCount
+      });
+      this._scheduleEndpointCommit(liveText, delayMs);
     };
 
     rec.onerror = (ev) => {
@@ -510,6 +582,13 @@ export class LiveVoiceSession {
   }
 
   async _processUserTurn(userText, eotDelayMs = 0) {
+    if (this._isProcessingTurn || this.isSpeakingTts || this.abortController) {
+      this.interruptAiSpeech(false);
+    }
+    this._isProcessingTurn = true;
+    this._currentStreamText = '';
+    this._currentTurnCommitted = false;
+    const gen = this._playbackGen;
     const turnStart = performance.now();
     this._turnTiming = {
       eotDelayMs,
@@ -543,9 +622,12 @@ export class LiveVoiceSession {
     // Check per-user AI quota before opening Edge SSE stream
     try {
       const qResp = await fetch('/api/usage/me', { method: 'GET', credentials: 'same-origin' });
+      if (gen !== this._playbackGen) return;
       if (qResp.ok) {
         const qData = await qResp.json();
+        if (gen !== this._playbackGen) return;
         if (qData && qData.allowed === false) {
+          this._isProcessingTurn = false;
           this.cb.onUnconfiguredOrError?.({ mode: 'quota_exceeded', error: qData.error || 'Tageslimit erreicht.' });
           this.setState(this.active ? 'listening' : 'idle', qData.error || 'Tageslimit erreicht.');
           return;
@@ -555,22 +637,32 @@ export class LiveVoiceSession {
       // Non-blocking if unauthenticated or offline
     }
 
-    const streamedOk = await this._tryStreamTurn(bodyObj);
-    if (streamedOk) return;
+    if (gen !== this._playbackGen) return;
+    const streamedOk = await this._tryStreamTurn(bodyObj, gen);
+    if (gen !== this._playbackGen) return;
+    if (streamedOk) {
+      this._isProcessingTurn = false;
+      return;
+    }
 
     // Network interruption / stream recovery fallback to POST /api/tutor
-    if (this._userAborted) return;
+    if (this._userAborted || gen !== this._playbackGen) {
+      if (gen === this._playbackGen) this._isProcessingTurn = false;
+      return;
+    }
     this.setState('thinking', 'Verbindung kurz unterbrochen — ich versuche es nochmal …');
-    await this._fallbackJsonTurn({ ...bodyObj, mode: 'chat' });
+    await this._fallbackJsonTurn({ ...bodyObj, mode: 'chat' }, gen);
+    if (gen === this._playbackGen) this._isProcessingTurn = false;
   }
 
-  async _tryStreamTurn(bodyObj) {
+  async _tryStreamTurn(bodyObj, gen = this._playbackGen) {
     this.abortController = new AbortController();
     // 6.5s first-sentence watchdog; once Sentence #1 streams, allow up to 14s total
     let firstChunkTimer = setTimeout(() => this.abortController?.abort(), 6_500);
     const totalTimer = setTimeout(() => this.abortController?.abort(), 14_000);
     let receivedAnySentence = false;
     let sentenceCount = 0;
+    let reader = null;
 
     try {
       const resp = await fetch('/api/tutor-stream', {
@@ -580,9 +672,11 @@ export class LiveVoiceSession {
         body: JSON.stringify(bodyObj)
       });
 
+      if (gen !== this._playbackGen) return false;
       if (!resp.ok || !resp.body) return false;
 
-      const reader = resp.body.getReader();
+      reader = resp.body.getReader();
+      this._activeStreamReader = reader;
       const decoder = new TextDecoder();
       let buffer = '';
       let eventType = 'message';
@@ -590,12 +684,15 @@ export class LiveVoiceSession {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (gen !== this._playbackGen) return false;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
+        const lines = buffer.split('
+');
         buffer = lines.pop() || '';
 
         for (const line of lines) {
+          if (gen !== this._playbackGen) return false;
           if (line.startsWith('event:')) {
             eventType = line.slice(6).trim();
           } else if (line.startsWith('data:')) {
@@ -608,15 +705,18 @@ export class LiveVoiceSession {
               receivedAnySentence = true;
               const isFirst = sentenceCount === 0;
               sentenceCount += 1;
+              this._currentStreamText = `${this._currentStreamText} ${payload.textDe}`.trim();
               if (isFirst && this._turnTiming && !this._turnTiming.firstSentenceAt) {
                 this._turnTiming.firstSentenceAt = performance.now();
               }
               this.cb.onAssistantDelta?.(payload.textDe + ' ');
               if (this.autoSpeak) {
-                this._enqueuePipelinedTts(payload.textDe, isFirst);
+                this._enqueuePipelinedTts(payload.textDe, isFirst, gen);
               }
             } else if (eventType === 'complete') {
               completed = true;
+              this._currentTurnCommitted = true;
+              this._currentStreamText = '';
               this.history.push({ role: 'assistant', text: payload.replyDe });
               this.cb.onAssistantComplete?.(payload);
               // Fire-and-forget persistent usage tracking for Edge stream turns
@@ -629,7 +729,7 @@ export class LiveVoiceSession {
                 body: JSON.stringify({ providerId: payload.provider || 'gemini', estTokens, latencyMs, ok: true })
               }).catch(() => {});
               if (!receivedAnySentence && this.autoSpeak && payload.replyDe) {
-                this._enqueuePipelinedTts(payload.replyDe, true);
+                this._enqueuePipelinedTts(payload.replyDe, true, gen);
               } else if (!this.autoSpeak || (!this.isSpeakingTts && this.ttsQueue.length === 0)) {
                 if (this.active && !this.paused) {
                   this.setState('listening', 'Du bist dran — sprich einfach weiter!');
@@ -653,15 +753,18 @@ export class LiveVoiceSession {
       }
       return completed || receivedAnySentence;
     } catch (err) {
-      if (err.name === 'AbortError') return false;
+      if (err.name === 'AbortError' || gen !== this._playbackGen) return false;
       return false;
     } finally {
       if (firstChunkTimer) clearTimeout(firstChunkTimer);
       clearTimeout(totalTimer);
+      if (reader && this._activeStreamReader === reader) {
+        this._activeStreamReader = null;
+      }
     }
   }
 
-  async _fallbackJsonTurn(bodyObj) {
+  async _fallbackJsonTurn(bodyObj, gen = this._playbackGen) {
     this.abortController = new AbortController();
     const reqTimer = setTimeout(() => this.abortController?.abort(), 16_000);
     try {
@@ -671,13 +774,17 @@ export class LiveVoiceSession {
         signal: this.abortController.signal,
         body: JSON.stringify(bodyObj)
       });
+      if (gen !== this._playbackGen) return;
       const json = await resp.json().catch(() => ({}));
+      if (gen !== this._playbackGen) return;
       if (!resp.ok) throw new Error(json?.error || `HTTP ${resp.status}`);
       if (json.mode === 'live-ai' && json.data) {
         const replyDe = [json.data.replyDe, json.data.followUpDe].filter(Boolean).join(' ').trim();
         if (this._turnTiming && !this._turnTiming.firstSentenceAt) {
           this._turnTiming.firstSentenceAt = performance.now();
         }
+        this._currentTurnCommitted = true;
+        this._currentStreamText = '';
         this.history.push({ role: 'assistant', text: replyDe });
         this.cb.onAssistantComplete?.({
           provider: json.provider,
@@ -688,7 +795,7 @@ export class LiveVoiceSession {
           corrections: Array.isArray(json.data.corrections) ? json.data.corrections : []
         });
         if (this.autoSpeak && replyDe) {
-          this._enqueuePipelinedTts(replyDe, true);
+          this._enqueuePipelinedTts(replyDe, true, gen);
         } else if (this.active && !this.paused) {
           this.setState('listening', 'Du bist dran — sprich einfach weiter!');
           this._resumeRecognitionAfterSpeech();
@@ -701,6 +808,7 @@ export class LiveVoiceSession {
         this._resumeRecognitionAfterSpeech();
       }
     } catch (err) {
+      if (gen !== this._playbackGen) return;
       if (err.name === 'AbortError') {
         this.setState(this.active && !this.paused ? 'listening' : 'idle', 'Zeitüberschreitung — bitte sprich noch einmal.');
       } else {
@@ -717,22 +825,22 @@ export class LiveVoiceSession {
    * Pipelined TTS Queue: starts fetching neural audio for each sentence the instant it arrives
    * (parallel prefetching!) so Sentence #2 begins with 0ms delay after Sentence #1 finishes.
    */
-  _enqueuePipelinedTts(text, isFirst = false) {
+  _enqueuePipelinedTts(text, isFirst = false, gen = this._playbackGen) {
     const clean = String(text || '').trim();
-    if (!clean || this.paused) return;
+    if (!clean || this.paused || gen !== this._playbackGen) return;
 
     const abortCtrl = new AbortController();
     // Low-latency guard: 1100ms budget on Sentence #1 so speech starts within ~1-2s even on cold start;
     // prefetched sentences (#2+) get 5000ms because they download while Sentence #1 plays!
     const timeoutMs = isFirst ? 1100 : 5000;
-    const audioPromise = this._prefetchNeuralTtsBlob(clean, abortCtrl, timeoutMs);
+    const audioPromise = this._prefetchNeuralTtsBlob(clean, abortCtrl, timeoutMs, gen);
 
-    this.ttsQueue.push({ text: clean, audioPromise, abortCtrl, isFirst });
-    if (!this.isSpeakingTts) this._playNextTts();
+    this.ttsQueue.push({ text: clean, audioPromise, abortCtrl, isFirst, gen });
+    if (!this.isSpeakingTts) this._playNextTts(gen);
   }
 
-  async _prefetchNeuralTtsBlob(text, abortCtrl, timeoutMs) {
-    if (!this._audioEl) return null;
+  async _prefetchNeuralTtsBlob(text, abortCtrl, timeoutMs, gen = this._playbackGen) {
+    if (!this._audioEl || gen !== this._playbackGen) return null;
     if (Date.now() < this._neuralTtsDisabledUntil) return null;
     const timer = setTimeout(() => abortCtrl.abort(), timeoutMs);
     try {
@@ -742,6 +850,7 @@ export class LiveVoiceSession {
         signal: abortCtrl.signal,
         body: JSON.stringify({ text, voiceName: 'Aoede', speechRate: this.speechRate })
       });
+      if (gen !== this._playbackGen) return null;
       if (resp.status === 404 || resp.status === 503) {
         // Circuit breaker: avoid burning 1.1s on every turn when neural TTS is unavailable
         this._neuralTtsDisabledUntil = Date.now() + 5 * 60_000;
@@ -749,6 +858,7 @@ export class LiveVoiceSession {
       }
       if (!resp.ok) return null;
       const blob = await resp.blob();
+      if (gen !== this._playbackGen) return null;
       return blob && blob.size >= 200 ? blob : null;
     } catch {
       return null;
@@ -782,8 +892,9 @@ export class LiveVoiceSession {
     this.cb.onMetrics?.(this.lastMetrics);
   }
 
-  async _playNextTts() {
+  async _playNextTts(gen = this._playbackGen) {
     clearTimeout(this._ttsWatchdog);
+    if (gen !== this._playbackGen) return;
     if (this.paused || this.ttsQueue.length === 0) {
       this.isSpeakingTts = false;
       this._activeUtt = null;
@@ -797,6 +908,10 @@ export class LiveVoiceSession {
     }
 
     const item = this.ttsQueue.shift();
+    if (item.gen !== undefined && item.gen !== this._playbackGen) {
+      this._playNextTts(gen);
+      return;
+    }
     this.isSpeakingTts = true;
     this.speakingStartedAt = Date.now();
     this.bargeInFrames = 0;
@@ -804,23 +919,25 @@ export class LiveVoiceSession {
     this.setState('speaking', 'Clara spricht … (sprich einfach los oder klicke „Unterbrechen“)');
 
     const blob = await item.audioPromise;
-    if (!this.isSpeakingTts || this.paused) return;
+    if (gen !== this._playbackGen || !this.isSpeakingTts || this.paused) return;
 
     if (blob && this._audioEl) {
-      const played = await this._playAudioBlob(blob);
+      const played = await this._playAudioBlob(blob, gen);
+      if (gen !== this._playbackGen) return;
       if (played) {
-        if (!this.paused && this.isSpeakingTts) this._playNextTts();
+        if (!this.paused && this.isSpeakingTts) this._playNextTts(gen);
         return;
       }
     }
 
     // Seamless female German browser voice fallback if neural TTS timed out / unavailable
-    if (this.isSpeakingTts && !this.paused) {
-      this._playFemaleBrowserTts(item.text);
+    if (gen === this._playbackGen && this.isSpeakingTts && !this.paused) {
+      this._playFemaleBrowserTts(item.text, gen);
     }
   }
 
-  async _playAudioBlob(blob) {
+  async _playAudioBlob(blob, gen = this._playbackGen) {
+    if (gen !== this._playbackGen) return false;
     try {
       if (this._currentAudioUrl) {
         try {
@@ -842,9 +959,17 @@ export class LiveVoiceSession {
           clearTimeout(this._ttsWatchdog);
           this._audioEl.onended = null;
           this._audioEl.onerror = null;
+          if (this._pendingAudioResolve === finish) {
+            this._pendingAudioResolve = null;
+          }
           resolve(ok);
         };
+        this._pendingAudioResolve = finish;
         this._audioEl.onplaying = () => {
+          if (gen !== this._playbackGen) {
+            finish(false);
+            return;
+          }
           this.speakingStartedAt = Date.now();
           this._recordFirstAudioMetrics('neural-tts');
         };
@@ -861,10 +986,11 @@ export class LiveVoiceSession {
     }
   }
 
-  _playFemaleBrowserTts(text) {
+  _playFemaleBrowserTts(text, gen = this._playbackGen) {
+    if (gen !== this._playbackGen) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       this.isSpeakingTts = false;
-      this._playNextTts();
+      this._playNextTts(gen);
       return;
     }
     try {
@@ -885,9 +1011,11 @@ export class LiveVoiceSession {
       if (finished) return;
       finished = true;
       clearTimeout(this._ttsWatchdog);
-      this._playNextTts();
+      if (gen !== this._playbackGen) return;
+      this._playNextTts(gen);
     };
     utt.onstart = () => {
+      if (gen !== this._playbackGen) return;
       this.speakingStartedAt = Date.now();
       this._recordFirstAudioMetrics('female-browser-tts');
     };
