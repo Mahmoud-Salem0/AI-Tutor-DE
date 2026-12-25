@@ -434,16 +434,16 @@ export async function streamTutorSse(payload, res, env = process.env) {
 
     const openStream = async (modelId) => {
       const endpoint = `${modelsBase}${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
+      const connectCtrl = new AbortController(); const connectTimer = setTimeout(() => connectCtrl.abort(), 7500); try { const resp = await fetch(endpoint, {
+        signal: connectCtrl.signal, method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestBody)
       });
-      if (resp.ok && resp.body) {
+      clearTimeout(connectTimer); if (resp.ok && resp.body) {
         cachedWorkingGeminiModel = modelId;
         return { ok: true, modelId, resp };
       }
-      return { ok: false, status: resp.status };
+      return { ok: false, status: resp.status }; } catch (err) { clearTimeout(connectTimer); return { ok: false, status: err && err.name === 'AbortError' ? 504 : 500 }; }
     };
 
     let streamResult = null;
