@@ -10,7 +10,19 @@
  * - Natural, human-like female DaF tutor persona ("Clara / DeutschMeister") across all adaptive modes
  */
 
-import { buildAdaptivePromptBlock } from './adaptive-intelligence.js';
+let adaptivePromptBlockProvider = () => '';
+
+export function registerAdaptivePromptProvider(fn) {
+  if (typeof fn === 'function') adaptivePromptBlockProvider = fn;
+}
+
+function buildAdaptivePromptBlock() {
+  try {
+    return String(adaptivePromptBlockProvider() || '');
+  } catch {
+    return '';
+  }
+}
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 60;

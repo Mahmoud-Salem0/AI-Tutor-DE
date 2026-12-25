@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getStoragePaths, logSystemEvent } from './storage.js';
 import { containsPromptInjection, sanitizeTextForLearning } from './learning-engine.js';
+import { registerAdaptivePromptProvider } from './tutor-core.js';
 
 function getAdaptivePaths() {
   const base = getStoragePaths();
@@ -274,3 +275,6 @@ export function buildAdaptivePromptBlock() {
   }
   return parts.join(' ');
 }
+
+// Register Node-side adaptive prompt provider into Edge-safe tutor-core.js without static Node imports in Edge runtime
+registerAdaptivePromptProvider(buildAdaptivePromptBlock);
