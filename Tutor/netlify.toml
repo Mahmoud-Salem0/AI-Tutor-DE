@@ -1,0 +1,15 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/tutor"
+  to = "/.netlify/functions/tutor"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "frame-ancestors 'self' https://sites.google.com https://*.sites.google.com https://*.googleusercontent.com https://*.google.com;"
+    Permissions-Policy = "microphone=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\"), autoplay=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\")"
+    Referrer-Policy = "strict-origin-when-cross-origin"

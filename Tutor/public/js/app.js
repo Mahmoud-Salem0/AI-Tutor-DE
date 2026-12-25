@@ -1,0 +1,1583 @@
+/**
+ * DeutschMeister AI — Upgraded Live Conversational SPA Controller
+ * Features:
+ * - Dedicated Live Voice Studio (One-button hands-free start, 60fps waveform visualizer,
+ *   real-time VAD barge-in interruption, live transcription, Pause/Resume/End, WebRTC + SSE streaming)
+ * - Targeted DOM updates inside Live Tutor (never destroys active AudioContext / WebRTC / visualizer)
+ * - Zero fake/hardcoded AI conversation replies (transparently shows live AI status & deterministic grammar diagnostics)
+ * - All 7 Live-Learning Modes (A-G), 10 Interactive Modules, Translator (DE <-> AR/EN with formal/informal),
+ *   SM-2 SRS, CEFR Placement & Periodic Assessments, and Google Sites embed compatibility.
+ */
+
+import { LEARNING_MODULES } from './data/modules-data.js';
+import { LIVE_LEARNING_MODES, CONVERSATION_SCENARIOS } from './data/scenarios-data.js';
+import { PLACEMENT_QUESTIONS, PERIODIC_ASSESSMENT, calculateCefrFromScore } from './data/assessment-data.js';
+import { PHRASE_TRANSLATIONS } from './data/vocab-and-dictionary.js';
+import {
+  loadState,
+  saveState,
+  resetState,
+  recordSkillProgress,
+  logConversationSession,
+  logWeakness,
+  addToRevisionQueue,
+  removeFromRevisionQueue,
+  reviewSrsCard,
+  getAllVocabCards,
+  addCustomVocabCard,
+  getPersonalizedRecommendations
+} from './engine/state.js';
+import {
+  isEmbeddedIframe,
+  getGermanVoices,
+  speakGerman,
+  stopSpeaking,
+  createGermanRecognizer
+} from './engine/speech.js';
+import { LiveVoiceSession } from './engine/live-voice.js';
+import { analyzeGermanText, translateWithAssistant } from './engine/linguistics.js';
+
+const appState = loadState();
+let backendCaps = {
+  liveAiConfigured: false,
+  activeProvider: 'unconfigured',
+  liveKitWebRtcConfigured: false,
+  openaiRealtimeWebRtcConfigured: false,
+  streamingAvailable: false
+};
+
+let currentView = 'dashboard';
+let selectedModuleId = 'grammatik';
+let selectedScenarioId = 'freies_gespraech';
+let chatMessages = [];
+let pendingEndCorrections = [];
+let streamingAssistantText = '';
+let listeningModeHidden = false;
+let selectedVoiceName = '';
+let srsIndex = 0;
+let srsFlipped = false;
+let srsLevelFilter = 'ALL';
+let placementAnswers = {};
+let periodicAnswers = {};
+let lastTranslationResult = null;
+let liveSession = null;
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add('hidden'), 3800);
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = document.getElementById('btn-theme');
+  if (btn) btn.textContent = theme === 'dark' ? '☀️' : '🌙';
+}
+
+function genderClass(article) {
+  if (article === 'der') return 'gender-der';
+  if (article === 'die') return 'gender-die';
+  if (article === 'das') return 'gender-das';
+  return '';
+}
+
+function helpBlock(enText, arText) {
+  if (appState.helpLang === 'en' && enText) {
+    return `<div class="muted" style="margin-top:6px;"><strong>EN:</strong> ${esc(enText)}</div>`;
+  }
+  if (appState.helpLang === 'ar' && arText) {
+    return `<div class="muted rtl" style="margin-top:6px;"><strong>AR:</strong> ${esc(arText)}</div>`;
+  }
+  return '';
+}
+
+async function detectBackendStatus() {
+  const badge = document.getElementById('ai-mode-badge');
+  const text = document.getElementById('ai-mode-text');
+  try {
+    const resp = await fetch('/api/tutor', { method: 'GET' });
+    if (resp.ok) {
+      const json = await resp.json();
+      backendCaps = { ...backendCaps, ...json };
+    }
+  } catch {
+    // Static / unreachable backend
+  }
+  if (!badge || !text) return;
+  if (backendCaps.openaiRealtimeWebRtcConfigured) {
+    badge.className = 'status-pill live';
+    text.textContent = 'WebRTC Live-KI aktiv';
+  } else if (backendCaps.liveKitWebRtcConfigured) {
+    badge.className = 'status-pill live';
+    text.textContent = 'LiveKit WebRTC bereit';
+  } else if (backendCaps.liveAiConfigured) {
+    badge.className = 'status-pill live';
+    text.textContent = `Live-KI (${backendCaps.activeProvider}) aktiv`;
+  } else {
+    badge.className = 'status-pill offline';
+    text.textContent = 'KI-Key fehlt (Grammatik lokal)';
+  }
+}
+
+function initEmbedMode() {
+  if (isEmbeddedIframe()) {
+    document.body.classList.add('embed-mode');
+    const popWrap = document.getElementById('embed-popout-wrap');
+    const popBtn = document.getElementById('btn-popout-voice');
+    if (popWrap && popBtn) {
+      const cleanUrl = window.location.href.replace(/[?&]embed=1/g, '');
+      popBtn.href = cleanUrl;
+      popWrap.classList.remove('hidden');
+    }
+  }
+}
+
+function setActiveNav(view) {
+  if (currentView === 'tutor' && view !== 'tutor' && liveSession?.active) {
+    liveSession.stop();
+  }
+  currentView = view;
+  document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === view);
+  });
+  const titles = {
+    dashboard: 'Lern-Dashboard',
+    tutor: 'Live KI-Sprachtutor (Echtzeit-Gespräch)',
+    translator: 'Übersetzer & Sprachhilfe (DE ↔ AR / EN)',
+    modules: '10 Interaktive Lernmodule',
+    srs: 'Wortschatz-Trainer (Spaced Repetition)',
+    assessment: 'Einstufungstest, Prüfung & Statistik'
+  };
+  const titleEl = document.getElementById('page-title');
+  if (titleEl) titleEl.textContent = titles[view] || 'DeutschMeister AI';
+  document.getElementById('sidebar')?.classList.remove('open');
+  renderView();
+}
+
+function initScenarioChat(scenarioId) {
+  selectedScenarioId = scenarioId;
+  const sc = CONVERSATION_SCENARIOS.find((s) => s.id === scenarioId) || CONVERSATION_SCENARIOS[0];
+  const opener = sc.openers[appState.level] || sc.openers.B1;
+  pendingEndCorrections = [];
+  streamingAssistantText = '';
+  chatMessages = [
+    {
+      role: 'assistant',
+      textDe: opener,
+      support: appState.helpLang === 'en' ? sc.descriptionEn : appState.helpLang === 'ar' ? sc.descriptionAr : '',
+      corrections: []
+    }
+  ];
+}
+
+function renderView() {
+  const container = document.getElementById('view-container');
+  if (!container) return;
+  stopSpeaking();
+
+  if (currentView === 'dashboard') renderDashboard(container);
+  else if (currentView === 'tutor') renderTutor(container);
+  else if (currentView === 'translator') renderTranslator(container);
+  else if (currentView === 'modules') renderModules(container);
+  else if (currentView === 'srs') renderSrs(container);
+  else if (currentView === 'assessment') renderAssessment(container);
+}
+
+/* ==========================================================================
+   1. DASHBOARD VIEW
+   ========================================================================== */
+function renderDashboard(container) {
+  const recs = getPersonalizedRecommendations();
+  const weakList = Object.entries(appState.weaknesses).sort((a, b) => b[1].count - a[1].count);
+  const completedCount = Object.keys(appState.completedExercises).length;
+  const avgSkill = Math.round(
+    Object.values(appState.skills).reduce((a, b) => a + b, 0) / Object.values(appState.skills).length
+  );
+
+  container.innerHTML = `
+    <div class="grid-4" style="margin-bottom:16px;">
+      <div class="card">
+        <div class="muted">Aktuelles CEFR-Niveau</div>
+        <div class="kpi-value" style="color:var(--primary);">${esc(appState.level)}</div>
+        <div class="muted">${appState.placementDone ? 'Per Einstufungstest ermittelt' : 'Manuell gewählt'}</div>
+      </div>
+      <div class="card">
+        <div class="muted">Lernserie &amp; XP</div>
+        <div class="kpi-value">${appState.streakDays} Tage · ${appState.xp} XP</div>
+        <div class="muted">Heute: ${appState.todayMinutes} / ${appState.dailyGoalMinutes} Min.</div>
+      </div>
+      <div class="card">
+        <div class="muted">Gesamtbeherrschung</div>
+        <div class="kpi-value" style="color:var(--accent);">${avgSkill}%</div>
+        <div class="muted">${completedCount} Übungen · ${appState.conversationHistory.length} Live-Gespräche</div>
+      </div>
+      <div class="card">
+        <div class="muted">Wiederholungsliste</div>
+        <div class="kpi-value">${appState.revisionQueue.length}</div>
+        <div class="muted">Offene Korrektur-Aufgaben</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
+      <div>
+        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Hauptfunktion: Echtzeit-Sprachtutor</div>
+        <h2 class="card-title">Starte jetzt eine echte Live-Deutschstunde</h2>
+        <div class="muted">Sprich frei auf Deutsch, unterbrich den Tutor jederzeit und erhalte sofortige Grammatik- &amp; Stil-Korrekturen.</div>
+      </div>
+      <button class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch öffnen</button>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:16px;">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Personalisierter Lernpfad &amp; Lernziel</h2>
+          <span class="badge">Adaptiv · ${esc(appState.level)}</span>
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1;" aria-label="Persönliches Lernziel" />
+          <button class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
+        </div>
+        ${helpBlock(
+          'Your daily German path adapts automatically based on placement results, weak skills, and due vocabulary.',
+          'يتكيّف مسارك اليومي تلقائيًا بناءً على نتائج اختبار تحديد المستوى ونقاط الضعف والمفردات المستحقة.'
+        )}
+        <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
+          ${recs
+            .map(
+              (r) => `
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px; border:1px solid var(--border); border-radius:10px;">
+              <div>
+                <div style="font-weight:700; font-size:0.94rem;">${esc(r.titleDe)}</div>
+                <div class="muted">${esc(r.reasonDe)}</div>
+              </div>
+              <button class="btn btn-sm btn-primary rec-go-btn" data-view="${esc(r.actionView)}" data-mod="${esc(r.moduleId || '')}">
+                Starten →
+              </button>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Fortschritt nach Sprachfertigkeit</h2>
+          <button class="btn btn-sm btn-outline" id="dash-go-assessment">Einstufungstest</button>
+        </div>
+        ${Object.entries(appState.skills)
+          .map(
+            ([skill, val]) => `
+          <div class="skill-row">
+            <div class="skill-row-head">
+              <span>${esc(skill)}</span>
+              <span>${val}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" style="width:${val}%"></div>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Wiederkehrende Grammatik-Schwächen</h2>
+          <span class="badge badge-warn">${weakList.length} aktiv</span>
+        </div>
+        ${
+          weakList.length === 0
+            ? `<p class="muted">Noch keine wiederkehrenden Fehler protokolliert. Starte ein Live-Gespräch — jede Korrektur wird hier automatisch ausgewertet.</p>`
+            : weakList
+                .slice(0, 5)
+                .map(
+                  ([cat, info]) => `
+              <div class="correction-card">
+                <div style="display:flex; justify-content:space-between; gap:8px;">
+                  <strong>${esc(cat)}</strong>
+                  <span class="badge badge-danger">${info.count}× erkannt</span>
+                </div>
+                <div class="muted" style="margin-top:4px;">${esc(info.tipDe || '')}</div>
+              </div>`
+                )
+                .join('')
+        }
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Vertrauenswürdige Quellen &amp; Standards</h2>
+          <span class="badge badge-accent">Content-Validation aktiv</span>
+        </div>
+        <ul style="margin:6px 0 0 18px; padding:0; font-size:0.9rem; display:grid; gap:6px;">
+          <li><strong>Goethe-Institut &amp; Goethe-Zertifikat</strong> (Wortlisten, Prüfungen A1–C2)</li>
+          <li><strong>Deutsche Welle — Learn German / Nicos Weg</strong> (Hör- &amp; Alltagssprache)</li>
+          <li><strong>Duden &amp; Leibniz-Institut für Deutsche Sprache (IDS grammis)</strong> (Grammatik &amp; Rechtschreibung)</li>
+          <li><strong>Council of Europe CEFR Companion Volume, telc &amp; ÖSD</strong> (D-A-CH Standard)</li>
+        </ul>
+      </section>
+    </div>
+  `;
+
+  container.querySelector('#dash-hero-live')?.addEventListener('click', () => setActiveNav('tutor'));
+  container.querySelector('#dash-goal-save')?.addEventListener('click', () => {
+    const val = container.querySelector('#dash-goal-input')?.value.trim();
+    if (val) {
+      appState.learningGoal = val;
+      saveState();
+      showToast('✅ Lernziel gespeichert!');
+    }
+  });
+  container.querySelectorAll('.rec-go-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.mod) selectedModuleId = btn.dataset.mod;
+      setActiveNav(btn.dataset.view);
+    });
+  });
+  container.querySelector('#dash-go-assessment')?.addEventListener('click', () => setActiveNav('assessment'));
+}
+
+/* ==========================================================================
+   2. DEDICATED LIVE AI VOICE TUTOR VIEW (TARGETED DOM UPDATES — NO TEARDOWN)
+   ========================================================================== */
+function renderCorrectionCardHtml(c) {
+  return `
+    <div class="correction-card">
+      <div style="display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+        <span class="badge ${c.ruleType === 'Regel' ? 'badge-danger' : 'badge-accent'}">${esc(c.ruleType || 'Hinweis')}: ${esc(c.category || 'Sprachhinweis')}</span>
+        <span class="muted">${esc(c.source || 'Duden / Goethe-Institut')}</span>
+      </div>
+      <div><strong>Original:</strong> <span class="corr-orig">${esc(c.original)}</span></div>
+      <div><strong>Korrigiert:</strong> <span class="corr-fix">${esc(c.corrected)}</span></div>
+      <div style="margin-top:4px;"><strong>Erklärung:</strong> ${esc(c.explanationDe)}</div>
+      ${helpBlock(c.explanationEn || c.explanationSupport, c.explanationAr || c.explanationSupport)}
+      ${
+        c.nativeAlternative && c.nativeAlternative !== c.corrected
+          ? `<div style="margin-top:4px;"><strong>Natürlicher / Muttersprachlich:</strong> <em>${esc(c.nativeAlternative)}</em></div>`
+          : ''
+      }
+      ${c.extraExampleDe ? `<div class="muted" style="margin-top:4px;">${esc(c.extraExampleDe)}</div>` : ''}
+      ${c.validation?.uncertaintyNotice ? `<div class="muted" style="margin-top:4px; color:var(--warning);">${esc(c.validation.uncertaintyNotice)}</div>` : ''}
+    </div>`;
+}
+
+function updateChatDomOnly() {
+  const box = document.getElementById('chat-box');
+  if (!box) return;
+
+  const msgsHtml = chatMessages
+    .map(
+      (m, idx) => `
+      <div class="msg ${m.role === 'user' ? 'msg-user' : 'msg-tutor'}">
+        <div class="${m.role === 'assistant' && listeningModeHidden ? 'hidden' : ''}" id="msg-text-${idx}">
+          ${esc(m.textDe)}
+        </div>
+        ${
+          m.role === 'assistant' && listeningModeHidden
+            ? `<div class="muted"><em>Hör-Modus aktiv — klicke auf „Anhören“ oder „Text zeigen“.</em></div>`
+            : ''
+        }
+        ${m.support ? `<div class="muted ${appState.helpLang === 'ar' ? 'rtl' : ''}" style="margin-top:6px;">${esc(m.support)}</div>` : ''}
+        ${
+          m.role === 'assistant'
+            ? `<div class="msg-actions">
+                <button class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button>
+                ${listeningModeHidden ? `<button class="btn btn-sm btn-outline btn-reveal-msg" data-idx="${idx}">👁️ Text zeigen</button>` : ''}
+              </div>`
+            : ''
+        }
+        ${m.corrections?.length ? m.corrections.map(renderCorrectionCardHtml).join('') : ''}
+      </div>`
+    )
+    .join('');
+
+  const streamHtml = streamingAssistantText
+    ? `<div class="msg msg-tutor"><div>${esc(streamingAssistantText)} <span class="muted">▍</span></div></div>`
+    : '';
+
+  box.innerHTML = msgsHtml + streamHtml;
+  box.scrollTop = box.scrollHeight;
+
+  box.querySelectorAll('.btn-speak-msg').forEach((btn) => {
+    btn.addEventListener('click', () => speakGerman(btn.dataset.text, appState.speechRate, selectedVoiceName));
+  });
+  box.querySelectorAll('.btn-reveal-msg').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      box.querySelector(`#msg-text-${btn.dataset.idx}`)?.classList.remove('hidden');
+      btn.remove();
+    });
+  });
+
+  const sumBtn = document.getElementById('btn-show-summary');
+  if (sumBtn) {
+    sumBtn.classList.toggle('hidden', !(appState.correctionMode === 'end' && pendingEndCorrections.length > 0));
+    sumBtn.textContent = `📋 Korrekturen anzeigen (${pendingEndCorrections.length})`;
+  }
+}
+
+function drawWaveform(canvas, dataArray, state) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle =
+    state === 'speaking' ? '#7c3aed' : state === 'listening' ? '#16a34a' : state === 'paused' ? '#d97706' : '#1d4ed8';
+  ctx.beginPath();
+
+  const sliceWidth = w / dataArray.length;
+  let x = 0;
+  for (let i = 0; i < dataArray.length; i += 1) {
+    const v = dataArray[i] / 128.0;
+    const y = (v * h) / 2;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+    x += sliceWidth;
+  }
+  ctx.lineTo(w, h / 2);
+  ctx.stroke();
+}
+
+function ensureLiveSession() {
+  if (liveSession) return liveSession;
+  liveSession = new LiveVoiceSession({
+    onStateChange: (state, detail, transport) => {
+      const orb = document.getElementById('btn-live-orb');
+      const statusText = document.getElementById('live-status-text');
+      const transportBadge = document.getElementById('live-transport-badge');
+      const pauseBtn = document.getElementById('btn-live-pause');
+      const endBtn = document.getElementById('btn-live-end');
+      const interruptBtn = document.getElementById('btn-live-interrupt');
+
+      if (statusText) statusText.textContent = detail || state;
+      if (transportBadge) {
+        transportBadge.textContent =
+          transport === 'openai-realtime-webrtc'
+            ? 'WebRTC Realtime Audio'
+            : transport === 'livekit-webrtc'
+              ? 'LiveKit WebRTC'
+              : 'Hands-Free VAD + SSE Stream';
+      }
+      if (orb) {
+        orb.className = 'voice-orb-btn';
+        if (state === 'listening') {
+          orb.classList.add('live-listening');
+          orb.textContent = '🎙️';
+        } else if (state === 'speaking') {
+          orb.classList.add('live-speaking');
+          orb.textContent = '🔊';
+        } else if (state === 'paused') {
+          orb.classList.add('live-paused');
+          orb.textContent = '⏸';
+        } else if (state === 'thinking' || state === 'connecting') {
+          orb.textContent = '⏳';
+        } else {
+          orb.textContent = '🎙️';
+        }
+      }
+      if (pauseBtn) {
+        pauseBtn.disabled = !liveSession.active;
+        pauseBtn.textContent = liveSession.paused ? '▶ Fortsetzen' : '⏸ Pause';
+      }
+      if (endBtn) endBtn.disabled = !liveSession.active;
+      if (interruptBtn) interruptBtn.disabled = state !== 'speaking';
+    },
+    onAudioLevel: (_rms, dataArray) => {
+      drawWaveform(document.getElementById('voice-waveform'), dataArray, liveSession.state);
+    },
+    onInterimTranscript: (txt) => {
+      const strip = document.getElementById('live-transcript-text');
+      if (strip) {
+        strip.textContent = txt ? `„${txt}“` : 'Sprich einfach auf Deutsch — automatische Satzende-Erkennung aktiv.';
+      }
+    },
+    onBargeIn: () => {
+      streamingAssistantText = '';
+      updateChatDomOnly();
+      showToast('⚡ KI unterbrochen — du hast das Wort!');
+    },
+    onUserTurn: (userText) => {
+      // Run deterministic German grammar validator immediately on every spoken/typed turn
+      const localCheck = analyzeGermanText(userText, appState.level);
+      chatMessages.push({ role: 'user', textDe: userText, localCorrections: localCheck.corrections });
+      streamingAssistantText = '';
+      updateChatDomOnly();
+    },
+    onAssistantDelta: (delta) => {
+      streamingAssistantText += delta;
+      updateChatDomOnly();
+    },
+    onAssistantComplete: (payload) => {
+      streamingAssistantText = '';
+      const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
+      const mergedCorrections = [...(payload.corrections || []), ...(lastUser?.localCorrections || [])];
+      // Deduplicate by original+corrected
+      const seen = new Set();
+      const uniqueCorrs = mergedCorrections.filter((c) => {
+        const key = `${c.original}::${c.corrected}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+      uniqueCorrs.forEach((c) => {
+        if (c.ruleType === 'Regel') logWeakness(c.category, c.original, c.explanationDe);
+      });
+
+      let attachCorrs = [];
+      if (appState.correctionMode === 'immediate') attachCorrs = uniqueCorrs;
+      else if (uniqueCorrs.length > 0) pendingEndCorrections.push(...uniqueCorrs);
+
+      chatMessages.push({
+        role: 'assistant',
+        textDe: payload.replyDe,
+        support: payload.replySupport || '',
+        corrections: attachCorrs
+      });
+      recordSkillProgress('Sprechen', uniqueCorrs.length === 0 ? 3 : 1, 12);
+      updateChatDomOnly();
+    },
+    onUnconfiguredOrError: (payload) => {
+      streamingAssistantText = '';
+      const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
+      const localCorrs = lastUser?.localCorrections || [];
+      localCorrs.forEach((c) => {
+        if (c.ruleType === 'Regel') logWeakness(c.category, c.original, c.explanationDe);
+      });
+
+      // Strictly NO fake AI conversation — disclose server key requirement transparently + show deterministic grammar check
+      chatMessages.push({
+        role: 'assistant',
+        textDe:
+          payload?.mode === 'unconfigured'
+            ? '⚠️ Live-KI-Gespräch erfordert einen serverseitigen GEMINI_API_KEY oder OPENAI_API_KEY (oder LiveKit Agents). Deine Äußerung wurde jedoch sofort mit der lokalen Duden/IDS-Grammatikprüfung analysiert:'
+            : `⚠️ ${payload?.error || 'KI-Verbindung unterbrochen.'}`,
+        support:
+          localCorrs.length === 0
+            ? 'Lokale Regelprüfung: Keine der geprüften Standardfehler (V2, Nebensatz, Reflexivverben, Kasus, Hilfsverb) erkannt.'
+            : '',
+        corrections: localCorrs
+      });
+      updateChatDomOnly();
+    },
+    onError: (msg) => {
+      showToast(msg);
+      const banner = document.getElementById('global-banner');
+      if (banner && msg.includes('Google-Sites')) {
+        banner.textContent = msg;
+        banner.classList.remove('hidden');
+      }
+    }
+  });
+  return liveSession;
+}
+
+function renderTutor(container) {
+  if (chatMessages.length === 0) initScenarioChat(selectedScenarioId);
+  const sc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
+  const voices = getGermanVoices();
+
+  container.innerHTML = `
+    ${
+      !backendCaps.liveAiConfigured && !backendCaps.liveKitWebRtcConfigured
+        ? `<div class="correction-card" style="margin-top:0; margin-bottom:14px; border-left-color:var(--primary);">
+            <strong>Hinweis zur Live-KI-Konfiguration:</strong> Aktuell ist kein serverseitiger API-Schlüssel (<code>GEMINI_API_KEY</code> oder <code>OPENAI_API_KEY</code>) gesetzt. Es werden <strong>keine gefälschten Chatbot-Antworten</strong> simuliert. Mikrofon, Live-Transkription, Audio-Visualizer und die lokale Duden/IDS-Grammatikprüfung sind aktiv; für unbegrenzte Live-KI-Gespräche setze den Schlüssel auf dem Server (siehe <code>DEPLOYMENT_AND_GOOGLE_SITES.md</code>).
+          </div>`
+        : ''
+    }
+
+    <div class="tutor-layout">
+      <!-- Left Settings & 7 Live-Learning Modes Panel -->
+      <aside style="display:flex; flex-direction:column; gap:14px;">
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:8px;">7 Live-Lernmodi (A–G)</h2>
+          <select id="tutor-scenario" style="width:100%; margin-bottom:10px;">
+            ${CONVERSATION_SCENARIOS.map(
+              (s) => `<option value="${esc(s.id)}" ${s.id === selectedScenarioId ? 'selected' : ''}>${esc(s.title)}</option>`
+            ).join('')}
+          </select>
+          <div class="muted"><strong>Rolle:</strong> ${esc(sc.roleDe)}</div>
+          <div class="muted" style="margin-top:4px;">${esc(sc.descriptionDe)}</div>
+          ${helpBlock(sc.descriptionEn, sc.descriptionAr)}
+
+          <div style="margin-top:12px;">
+            <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Korrektur-Modus</label>
+            <select id="tutor-corr-mode" style="width:100%;">
+              <option value="immediate" ${appState.correctionMode === 'immediate' ? 'selected' : ''}>Sofortige Korrektur</option>
+              <option value="end" ${appState.correctionMode === 'end' ? 'selected' : ''}>Zusammenfassung am Ende</option>
+            </select>
+          </div>
+
+          <div style="margin-top:12px;">
+            <label class="muted" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
+              <span>Sprechtempo (Audio)</span>
+              <span id="speed-val">${appState.speechRate}×</span>
+            </label>
+            <input type="range" id="tutor-speed" min="0.7" max="1.25" step="0.05" value="${appState.speechRate}" style="width:100%;" />
+          </div>
+
+          ${
+            voices.length > 0
+              ? `<div style="margin-top:10px;">
+                  <label class="muted" style="display:block; font-weight:600; margin-bottom:4px;">Deutsche Stimme</label>
+                  <select id="tutor-voice" style="width:100%;">
+                    ${voices.map((v) => `<option value="${esc(v.name)}" ${v.name === selectedVoiceName ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
+                  </select>
+                 </div>`
+              : ''
+          }
+
+          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-outline" id="btn-toggle-listen">
+              ${listeningModeHidden ? '👁️ Text anzeigen' : '🎧 Hör-Modus'}
+            </button>
+            <button class="btn btn-sm btn-outline" id="btn-reset-chat">🔄 Neu starten</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:8px;">Nützliche Redemittel</h3>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${sc.usefulPhrases
+              .map(
+                (p) => `
+              <div style="padding:8px; background:var(--surface-2); border-radius:8px; font-size:0.84rem;">
+                <div style="font-weight:600; cursor:pointer;" class="phrase-insert" data-phrase="${esc(p.de)}">➕ ${esc(p.de)}</div>
+                ${helpBlock(p.en, p.ar)}
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:6px;">🎧 Hörverständnis-Kurztest</h3>
+          <button class="btn btn-sm btn-accent" id="btn-play-sc-listen">▶ Hörtext abspielen</button>
+          <div style="margin-top:10px; font-weight:600; font-size:0.88rem;">${esc(sc.listeningPrompt.questionDe)}</div>
+          <div id="sc-listen-options">
+            ${sc.listeningPrompt.options.map((opt, idx) => `<button class="quiz-option sc-listen-opt" data-idx="${idx}">${esc(opt)}</button>`).join('')}
+          </div>
+          <div id="sc-listen-feedback" class="muted" style="margin-top:8px;"></div>
+        </div>
+      </aside>
+
+      <!-- Right Live Voice Studio + Conversation Stream -->
+      <section class="card" style="display:flex; flex-direction:column;">
+        <!-- Live Voice Studio -->
+        <div class="voice-studio">
+          <div class="voice-studio-top">
+            <div style="display:flex; align-items:center; gap:14px;">
+              <button type="button" id="btn-live-orb" class="voice-orb-btn" title="Live-Gespräch mit einem Klick starten">🎙️</button>
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:1.05rem;">Live-Gesprächsmodus</strong>
+                  <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE Stream</span>
+                </div>
+                <div id="live-status-text" class="muted">Drücke den Mikrofon-Button einmal, um ein freihändiges Gespräch auf Deutsch zu starten.</div>
+              </div>
+            </div>
+
+            <div class="voice-controls-row">
+              <button type="button" id="btn-live-pause" class="btn btn-sm btn-outline" disabled>⏸ Pause</button>
+              <button type="button" id="btn-live-interrupt" class="btn btn-sm btn-outline" disabled>✋ Unterbrechen</button>
+              <button type="button" id="btn-live-end" class="btn btn-sm btn-danger" disabled>⏹ Beenden</button>
+            </div>
+          </div>
+
+          <canvas id="voice-waveform" class="waveform-canvas" width="680" height="54" aria-label="Live-Audio-Visualisierung"></canvas>
+
+          <div class="live-transcript-strip">
+            <span class="badge">Live-Transkript</span>
+            <span id="live-transcript-text" class="muted">Bereit — starte das Live-Gespräch oder tippe unten eine Nachricht.</span>
+          </div>
+        </div>
+
+        <div class="card-header" style="margin-bottom:8px;">
+          <h2 class="card-title">${esc(sc.title)} · CEFR ${esc(appState.level)}</h2>
+          <button class="btn btn-sm btn-primary hidden" id="btn-show-summary">📋 Korrekturen anzeigen</button>
+        </div>
+
+        <div id="chat-box" class="chat-box" aria-live="polite"></div>
+
+        <div id="end-summary-box" class="hidden" style="margin-top:12px;"></div>
+
+        <form id="chat-form" class="chat-composer">
+          <input id="chat-input" type="text" placeholder="Optional tippen (oder oben das Live-Mikrofon für freies Sprechen nutzen) …" autocomplete="off" />
+          <button type="submit" id="btn-send" class="btn btn-primary">Senden</button>
+        </form>
+      </section>
+    </div>
+  `;
+
+  updateChatDomOnly();
+  const session = ensureLiveSession();
+
+  const syncSessionConfig = () => {
+    const activeSc = CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) || CONVERSATION_SCENARIOS[0];
+    session.updateConfig({
+      level: appState.level,
+      scenario: `${activeSc.title} (${activeSc.roleDe})`,
+      helpLang: appState.helpLang,
+      correctionMode: appState.correctionMode,
+      speechRate: appState.speechRate,
+      voiceName: selectedVoiceName,
+      learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5)
+    });
+  };
+  syncSessionConfig();
+
+  // One-button Start / Pause / Interrupt / End controls
+  container.querySelector('#btn-live-orb')?.addEventListener('click', () => {
+    syncSessionConfig();
+    if (!session.active) {
+      session.start();
+    } else if (session.paused) {
+      session.resume();
+    } else if (session.state === 'speaking') {
+      session.interruptAiSpeech();
+    } else {
+      session.pause();
+    }
+  });
+
+  container.querySelector('#btn-live-pause')?.addEventListener('click', () => {
+    if (session.paused) session.resume();
+    else session.pause();
+  });
+
+  container.querySelector('#btn-live-interrupt')?.addEventListener('click', () => {
+    session.interruptAiSpeech();
+  });
+
+  container.querySelector('#btn-live-end')?.addEventListener('click', () => {
+    const turns = chatMessages.filter((m) => m.role === 'user').length;
+    if (turns > 0) logConversationSession(sc.title, turns, pendingEndCorrections.length);
+    session.stop();
+    if (pendingEndCorrections.length > 0) {
+      document.getElementById('btn-show-summary')?.click();
+    }
+  });
+
+  // Scenario & settings bindings
+  container.querySelector('#tutor-scenario')?.addEventListener('change', (e) => {
+    if (session.active) session.stop();
+    initScenarioChat(e.target.value);
+    renderView();
+  });
+  container.querySelector('#tutor-corr-mode')?.addEventListener('change', (e) => {
+    appState.correctionMode = e.target.value;
+    saveState();
+    syncSessionConfig();
+  });
+  container.querySelector('#tutor-speed')?.addEventListener('input', (e) => {
+    appState.speechRate = Number(e.target.value);
+    saveState();
+    syncSessionConfig();
+    const sv = container.querySelector('#speed-val');
+    if (sv) sv.textContent = `${appState.speechRate}×`;
+  });
+  container.querySelector('#tutor-voice')?.addEventListener('change', (e) => {
+    selectedVoiceName = e.target.value;
+    syncSessionConfig();
+  });
+  container.querySelector('#btn-toggle-listen')?.addEventListener('click', () => {
+    listeningModeHidden = !listeningModeHidden;
+    updateChatDomOnly();
+  });
+  container.querySelector('#btn-reset-chat')?.addEventListener('click', () => {
+    if (session.active) session.stop();
+    initScenarioChat(selectedScenarioId);
+    renderView();
+  });
+
+  container.querySelectorAll('.phrase-insert').forEach((el) => {
+    el.addEventListener('click', () => {
+      const inp = container.querySelector('#chat-input');
+      if (inp) {
+        inp.value = el.dataset.phrase.replace(/…/g, '').trim() + ' ';
+        inp.focus();
+      }
+    });
+  });
+
+  container.querySelector('#btn-play-sc-listen')?.addEventListener('click', () => {
+    speakGerman(sc.listeningPrompt.textDe, appState.speechRate, selectedVoiceName, null, null, (err) => showToast(err));
+  });
+
+  container.querySelectorAll('.sc-listen-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      const correct = idx === sc.listeningPrompt.correctIndex;
+      container.querySelectorAll('.sc-listen-opt').forEach((b, i) => {
+        b.disabled = true;
+        if (i === sc.listeningPrompt.correctIndex) b.classList.add('correct');
+        else if (i === idx && !correct) b.classList.add('wrong');
+      });
+      const fb = container.querySelector('#sc-listen-feedback');
+      if (fb) fb.innerHTML = `${correct ? '✅ Richtig!' : '❌ Nicht ganz.'} ${esc(sc.listeningPrompt.explanationDe)}`;
+      recordSkillProgress('Hören', correct ? 3 : 0, correct ? 10 : 3);
+    });
+  });
+
+  container.querySelector('#btn-show-summary')?.addEventListener('click', () => {
+    const sumBox = container.querySelector('#end-summary-box');
+    if (!sumBox) return;
+    sumBox.classList.remove('hidden');
+    sumBox.innerHTML = `
+      <div class="card" style="background:var(--surface-2);">
+        <h3 class="card-title">📋 Zusammenfassung deiner Korrekturen</h3>
+        ${pendingEndCorrections.map(renderCorrectionCardHtml).join('')}
+      </div>`;
+  });
+
+  container.querySelector('#chat-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = container.querySelector('#chat-input');
+    const text = inp?.value.trim();
+    if (!text) return;
+    inp.value = '';
+    syncSessionConfig();
+    await session.submitTextTurn(text);
+  });
+}
+
+/* ==========================================================================
+   3. INTEGRATED TRANSLATION & LANGUAGE ASSISTANCE VIEW
+   ========================================================================== */
+function renderTranslator(container) {
+  container.innerHTML = `
+    <div class="grid-2" style="margin-bottom:16px;">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Übersetzer &amp; Sprachanalyse</h2>
+          <span class="badge">DE ↔ AR · DE ↔ EN</span>
+        </div>
+        <p class="muted" style="margin-top:0;">
+          Separat vom deutschen Live-Gespräch: Nutze dieses Werkzeug für kontextsensible Übersetzungen, Wort-für-Wort-Analysen, formelle vs. informelle Alternativen, Synonyme und Kollokationen.
+        </p>
+
+        <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+          <select id="tr-direction">
+            <option value="de-both">Deutsch → العربية + English</option>
+            <option value="de-ar">Deutsch → العربية</option>
+            <option value="de-en">Deutsch → English</option>
+            <option value="ar-de">العربية → Deutsch</option>
+            <option value="en-de">English → Deutsch</option>
+          </select>
+          <button class="btn btn-primary" id="btn-translate">Analysieren &amp; Übersetzen</button>
+        </div>
+
+        <textarea id="tr-input" rows="4" style="width:100%;" placeholder="Gib ein Wort oder einen Satz ein (DE, AR oder EN) …"></textarea>
+
+        <div style="margin-top:10px;">
+          <div class="muted" style="margin-bottom:6px;">Schnellbeispiele:</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            ${PHRASE_TRANSLATIONS.map(
+              (p) => `<button class="btn btn-sm btn-outline tr-sample" data-text="${esc(p.de)}">${esc(p.de.slice(0, 38))}…</button>`
+            ).join('')}
+            <button class="btn btn-sm btn-outline tr-sample" data-text="die Herausforderung">die Herausforderung</button>
+            <button class="btn btn-sm btn-outline tr-sample" data-text="nachhaltig">nachhaltig</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="tr-result-card">
+        ${
+          lastTranslationResult
+            ? renderTranslationResultHtml(lastTranslationResult)
+            : `<div class="muted" style="padding:24px 0; text-align:center;">
+                Gib links ein Wort oder einen Satz ein, um Übersetzung, Wort-für-Wort-Analyse, formelle/informelle Alternativen, Synonyme und Kollokationen anzuzeigen.
+              </div>`
+        }
+      </section>
+    </div>
+  `;
+
+  container.querySelectorAll('.tr-sample').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = container.querySelector('#tr-input');
+      if (inp) inp.value = btn.dataset.text;
+      container.querySelector('#btn-translate')?.click();
+    });
+  });
+
+  container.querySelector('#btn-translate')?.addEventListener('click', async () => {
+    const inp = container.querySelector('#tr-input');
+    const dir = container.querySelector('#tr-direction')?.value || 'de-both';
+    const text = inp?.value.trim();
+    if (!text) {
+      showToast('Bitte gib zuerst ein Wort oder einen Satz ein.');
+      return;
+    }
+    const card = container.querySelector('#tr-result-card');
+    if (card) card.innerHTML = `<div class="muted" style="padding:24px; text-align:center;">⏳ Analysiere sprachliche Struktur …</div>`;
+    lastTranslationResult = await translateWithAssistant(text, dir, appState.level);
+    renderView();
+  });
+
+  container.querySelector('#btn-tr-speak')?.addEventListener('click', () => {
+    if (lastTranslationResult?.german) speakGerman(lastTranslationResult.german, appState.speechRate, selectedVoiceName);
+  });
+
+  container.querySelector('#btn-tr-add-srs')?.addEventListener('click', () => {
+    if (!lastTranslationResult) return;
+    addCustomVocabCard({
+      german: lastTranslationResult.german,
+      en: lastTranslationResult.translationEn,
+      ar: lastTranslationResult.translationAr,
+      exampleDe: lastTranslationResult.examples?.[0]?.de || lastTranslationResult.german
+    });
+    showToast('✅ Zum Wortschatz-Trainer (SRS) hinzugefügt!');
+  });
+}
+
+function renderTranslationResultHtml(r) {
+  return `
+    <div class="card-header">
+      <h3 class="card-title">Ergebnis &amp; Sprachanalyse</h3>
+      <div style="display:flex; gap:6px;">
+        <button class="btn btn-sm btn-outline" id="btn-tr-speak">🔊 Vorlesen</button>
+        <button class="btn btn-sm btn-accent" id="btn-tr-add-srs">＋ Zu SRS</button>
+      </div>
+    </div>
+    <div style="font-size:1.05rem; font-weight:700; margin-bottom:8px;">${esc(r.german)}</div>
+    ${r.translationEn ? `<div style="margin-bottom:6px;"><strong>English:</strong> ${esc(r.translationEn)}</div>` : ''}
+    ${r.translationAr ? `<div class="rtl" style="margin-bottom:10px;"><strong>العربية:</strong> ${esc(r.translationAr)}</div>` : ''}
+    ${r.uncertaintyNote ? `<div class="correction-card" style="border-left-color:var(--warning);"><strong>Transparenz-Hinweis:</strong> ${esc(r.uncertaintyNote)}</div>` : ''}
+    ${r.grammarNotes ? `<div class="correction-card" style="border-left-color:var(--primary);"><strong>Grammatik &amp; Kontext:</strong> ${esc(r.grammarNotes)}</div>` : ''}
+    ${
+      r.formalAlternative || r.informalAlternative
+        ? `<div style="margin-top:10px; display:grid; gap:4px; font-size:0.86rem;">
+            ${r.formalAlternative ? `<div><strong>Formell:</strong> ${esc(r.formalAlternative)}</div>` : ''}
+            ${r.informalAlternative ? `<div><strong>Informell:</strong> ${esc(r.informalAlternative)}</div>` : ''}
+          </div>`
+        : ''
+    }
+    ${
+      r.wordByWord?.length
+        ? `<div style="margin-top:12px;">
+            <strong>Wort-für-Wort-Analyse:</strong>
+            <div class="token-grid">
+              ${r.wordByWord
+                .map(
+                  (w) => `
+                <div class="token-chip">
+                  <strong>${esc(w.token)}</strong>
+                  <div class="muted">${esc(w.pos)}</div>
+                  <div>${esc(w.genderOrBase || '')}</div>
+                  <div>EN: ${esc(w.en)}</div>
+                  <div class="rtl">AR: ${esc(w.ar)}</div>
+                </div>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        : ''
+    }
+    ${
+      r.collocations?.length || r.idioms?.length || r.synonyms?.length || r.antonyms?.length
+        ? `<div style="margin-top:12px; display:grid; gap:6px; font-size:0.86rem;">
+            ${r.synonyms?.length ? `<div><strong>Synonyme:</strong> ${esc(r.synonyms.join(', '))}</div>` : ''}
+            ${r.antonyms?.length ? `<div><strong>Antonyme:</strong> ${esc(r.antonyms.join(', '))}</div>` : ''}
+            ${r.collocations?.length ? `<div><strong>Kollokationen:</strong> ${esc(r.collocations.join(' · '))}</div>` : ''}
+            ${r.idioms?.length ? `<div><strong>Redewendungen:</strong> ${esc(r.idioms.join(' · '))}</div>` : ''}
+          </div>`
+        : ''
+    }
+    <div class="muted" style="margin-top:10px; font-size:0.76rem;">Quelle: ${esc(r.sourceNote || 'Duden / Goethe-Institut')}</div>
+  `;
+}
+
+/* ==========================================================================
+   4. ALL 10 DEDICATED LEARNING MODULES VIEW
+   ========================================================================== */
+function renderModules(container) {
+  const mod = LEARNING_MODULES.find((m) => m.id === selectedModuleId) || LEARNING_MODULES[0];
+
+  container.innerHTML = `
+    <div class="module-grid">
+      ${LEARNING_MODULES.map(
+        (m) => `
+        <button class="module-tile ${m.id === mod.id ? 'active' : ''}" data-mod="${esc(m.id)}">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:1.3rem;">${m.icon}</span>
+            <span class="badge">Modul ${m.number}</span>
+          </div>
+          <div style="font-weight:700; margin-top:6px;">${esc(m.titleDe)}</div>
+          <div class="muted" style="font-size:0.78rem;">${esc(m.titleEn)} · ${esc(m.titleAr)}</div>
+        </button>`
+      ).join('')}
+    </div>
+
+    <section class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">${mod.icon} Modul ${mod.number}: ${esc(mod.titleDe)}</h2>
+          <div class="muted">${esc(mod.summaryDe)}</div>
+        </div>
+        <span class="badge badge-accent">${esc(mod.source)}</span>
+      </div>
+
+      ${mod.lessons
+        .map(
+          (l) => `
+        <div style="padding:14px; background:var(--surface-2); border-radius:12px; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+            <strong>${esc(l.titleDe)}</strong>
+            <span class="badge">${esc(l.level)} · ${esc(l.ruleType)}</span>
+          </div>
+          <p style="margin:6px 0; white-space:pre-line;">${esc(l.explanationDe)}</p>
+          ${helpBlock(l.explanationEn, l.explanationAr)}
+          <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+            ${l.examples
+              .map(
+                (ex) => `
+              <div style="background:var(--surface); border:1px solid var(--border); padding:10px; border-radius:10px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <div>
+                  <div style="font-weight:600; white-space:pre-line;">${esc(ex.de)}</div>
+                  ${helpBlock(ex.en, ex.ar)}
+                </div>
+                <button class="btn btn-sm btn-outline mod-speak" data-text="${esc(ex.de)}">🔊</button>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>`
+        )
+        .join('')}
+
+      ${
+        mod.listeningAudio
+          ? `<div class="card" style="background:var(--surface-2); margin-bottom:12px;">
+              <h3 class="card-title">🎧 ${esc(mod.listeningAudio.titleDe)}</h3>
+              <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                <button class="btn btn-accent btn-sm" id="btn-mod-listen-play">▶ Hörtext abspielen (${appState.speechRate}×)</button>
+                <button class="btn btn-outline btn-sm" id="btn-mod-listen-toggle">👁️ Transkript ein-/ausblenden</button>
+              </div>
+              <p id="mod-listen-transcript" class="hidden" style="margin-top:10px; background:var(--surface); padding:10px; border-radius:8px;">${esc(mod.listeningAudio.transcriptDe)}</p>
+            </div>`
+          : ''
+      }
+
+      ${
+        mod.speakingPractice
+          ? `<div class="card" style="background:var(--surface-2); margin-bottom:12px;">
+              <h3 class="card-title">🎙️ Aktive Sprechübung</h3>
+              <p style="margin:6px 0;">${esc(mod.speakingPractice.promptDe)}</p>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" id="btn-mod-speak-mic">🎙️ Jetzt sprechen</button>
+                <button class="btn btn-outline btn-sm" id="btn-mod-speak-model">🔊 Musterantwort anhören</button>
+              </div>
+              <div id="mod-speak-output" class="muted" style="margin-top:8px;"></div>
+              <details style="margin-top:8px;">
+                <summary style="cursor:pointer; font-weight:600;">Musterlösung anzeigen</summary>
+                <p style="margin-top:6px;">${esc(mod.speakingPractice.modelAnswerDe)}</p>
+              </details>
+            </div>`
+          : ''
+      }
+
+      ${
+        mod.writingTask
+          ? `<div class="card" style="background:var(--surface-2); margin-bottom:12px;">
+              <h3 class="card-title">✍️ Interaktive Schreibaufgabe mit Korrektur</h3>
+              <p style="margin:6px 0;">${esc(mod.writingTask.promptDe)}</p>
+              <textarea id="mod-writing-input" rows="5" style="width:100%;" placeholder="Schreibe hier deinen deutschen Text …"></textarea>
+              <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" id="btn-mod-writing-check">✅ Text prüfen &amp; Feedback erhalten</button>
+              </div>
+              <div id="mod-writing-feedback" style="margin-top:10px;"></div>
+              <details style="margin-top:8px;">
+                <summary style="cursor:pointer; font-weight:600;">Musterlösung (Goethe/Duden-Standard)</summary>
+                <pre style="white-space:pre-wrap; font-family:inherit; background:var(--surface); padding:10px; border-radius:8px;">${esc(mod.writingTask.modelSolutionDe)}</pre>
+              </details>
+            </div>`
+          : ''
+      }
+
+      <h3 class="card-title" style="margin:14px 0 8px;">Interaktive Übungen &amp; Lösungsschlüssel</h3>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        ${mod.exercises
+          .map(
+            (ex, idx) => `
+          <div class="card" style="box-shadow:none;">
+            <div style="display:flex; justify-content:space-between; gap:8px;">
+              <strong>Aufgabe ${idx + 1}: ${esc(ex.promptDe)}</strong>
+              <span class="badge">${esc(ex.level)}</span>
+            </div>
+            <div>
+              ${ex.options
+                .map(
+                  (opt, oIdx) => `
+                <button class="quiz-option mod-ex-opt" data-ex="${esc(ex.id)}" data-idx="${oIdx}" data-correct="${ex.correctIndex}" data-skill="${esc(mod.skill)}">
+                  ${esc(opt)}
+                </button>`
+                )
+                .join('')}
+            </div>
+            <div id="ex-fb-${esc(ex.id)}" class="muted" style="margin-top:8px;"></div>
+          </div>`
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
+
+  container.querySelectorAll('.module-tile').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedModuleId = btn.dataset.mod;
+      renderView();
+    });
+  });
+
+  container.querySelectorAll('.mod-speak').forEach((btn) => {
+    btn.addEventListener('click', () => speakGerman(btn.dataset.text, appState.speechRate, selectedVoiceName));
+  });
+
+  container.querySelector('#btn-mod-listen-play')?.addEventListener('click', () => {
+    speakGerman(mod.listeningAudio.transcriptDe, appState.speechRate, selectedVoiceName);
+  });
+  container.querySelector('#btn-mod-listen-toggle')?.addEventListener('click', () => {
+    container.querySelector('#mod-listen-transcript')?.classList.toggle('hidden');
+  });
+
+  container.querySelector('#btn-mod-speak-model')?.addEventListener('click', () => {
+    speakGerman(mod.speakingPractice.modelAnswerDe, appState.speechRate, selectedVoiceName);
+  });
+  container.querySelector('#btn-mod-speak-mic')?.addEventListener('click', () => {
+    const out = container.querySelector('#mod-speak-output');
+    const rec = createGermanRecognizer({
+      onStart: () => { if (out) out.textContent = '🎙️ Aufnahme läuft … sprich jetzt auf Deutsch.'; },
+      onFinal: (txt) => {
+        const analysis = analyzeGermanText(txt, appState.level);
+        if (out) {
+          out.innerHTML = `<strong>Erkannt:</strong> „${esc(txt)}“<br/>${
+            analysis.corrections.length === 0
+              ? '✅ Sehr gut gesprochen! Keine Standardfehler erkannt.'
+              : analysis.corrections.map(renderCorrectionCardHtml).join('')
+          }`;
+        }
+        recordSkillProgress('Sprechen', 3, 12);
+      },
+      onError: (msg) => showToast(msg)
+    });
+    rec?.start();
+  });
+
+  container.querySelector('#btn-mod-writing-check')?.addEventListener('click', () => {
+    const txt = container.querySelector('#mod-writing-input')?.value.trim();
+    const fb = container.querySelector('#mod-writing-feedback');
+    if (!txt || !fb) return;
+    const analysis = analyzeGermanText(txt, appState.level);
+    const hasGreeting = /sehr geehrte|guten tag|hallo/i.test(txt);
+    const hasClosing = /mit freundlichen grüßen|viele grüße|beste grüße/i.test(txt);
+    const commaAfterClosing = /mit freundlichen grüßen,/i.test(txt);
+    const notes = [];
+    if (!hasGreeting) notes.push('Füge eine passende formelle Anrede hinzu (z. B. „Sehr geehrte Damen und Herren,“).');
+    if (!hasClosing) notes.push('Beende die E-Mail mit einer passenden Grußformel („Mit freundlichen Grüßen“).');
+    if (commaAfterClosing) notes.push('Duden-Regel: Nach „Mit freundlichen Grüßen“ steht im Deutschen KEIN Komma.');
+
+    fb.innerHTML = `
+      <div class="correction-card" style="border-left-color:${analysis.corrections.length === 0 && notes.length === 0 ? 'var(--success)' : 'var(--warning)'};">
+        <div><strong>Textumfang:</strong> ${txt.split(/\s+/).length} Wörter</div>
+        ${analysis.corrections.length === 0 && notes.length === 0 ? '<div style="color:var(--success); font-weight:700; margin-top:4px;">✅ Sehr starker Entwurf!</div>' : ''}
+        ${notes.map((n) => `<div style="margin-top:4px;">• ${esc(n)}</div>`).join('')}
+        ${analysis.corrections.map(renderCorrectionCardHtml).join('')}
+      </div>`;
+    recordSkillProgress('Schreiben', 3, 15);
+  });
+
+  container.querySelectorAll('.mod-ex-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const exId = btn.dataset.ex;
+      const chosen = Number(btn.dataset.idx);
+      const correct = Number(btn.dataset.correct);
+      const ex = mod.exercises.find((e) => e.id === exId);
+      const group = container.querySelectorAll(`.mod-ex-opt[data-ex="${exId}"]`);
+      group.forEach((b, i) => {
+        b.disabled = true;
+        if (i === correct) b.classList.add('correct');
+        else if (i === chosen && chosen !== correct) b.classList.add('wrong');
+      });
+      const fb = container.querySelector(`#ex-fb-${exId}`);
+      if (fb && ex) {
+        fb.innerHTML = `${chosen === correct ? '✅ Richtig!' : '❌ Nicht ganz.'} <strong>Erklärung:</strong> ${esc(ex.explanationDe)}`;
+      }
+      if (chosen === correct) {
+        appState.completedExercises[exId] = true;
+        recordSkillProgress(mod.skill, 4, 15);
+      } else if (ex) {
+        addToRevisionQueue({
+          id: ex.id,
+          promptDe: ex.promptDe,
+          correctAnswer: ex.options[correct],
+          explanationDe: ex.explanationDe,
+          skill: mod.skill
+        });
+        recordSkillProgress(mod.skill, 0, 5);
+      }
+    });
+  });
+}
+
+/* ==========================================================================
+   5. SPACED-REPETITION VOCABULARY TRAINER (SM-2) VIEW
+   ========================================================================== */
+function renderSrs(container) {
+  const allCards = getAllVocabCards();
+  const filtered = srsLevelFilter === 'ALL' ? allCards : allCards.filter((c) => c.level === srsLevelFilter);
+  if (srsIndex >= filtered.length) srsIndex = 0;
+  const card = filtered[srsIndex];
+  const srsMeta = card ? appState.srs[card.id] : null;
+
+  container.innerHTML = `
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Spaced-Repetition Wortschatz (SM-2 Algorithmus)</h2>
+          <div class="muted">Farbcodierung: <span class="gender-der">der (maskulin)</span> · <span class="gender-die">die (feminin)</span> · <span class="gender-das">das (Neutrum)</span></div>
+        </div>
+        <select id="srs-filter">
+          <option value="ALL" ${srsLevelFilter === 'ALL' ? 'selected' : ''}>Alle Niveaus (${allCards.length})</option>
+          ${['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((lv) => `<option value="${lv}" ${srsLevelFilter === lv ? 'selected' : ''}>Niveau ${lv}</option>`).join('')}
+        </select>
+      </div>
+
+      ${
+        card
+          ? `
+        <div class="flashcard">
+          <div>
+            <span class="badge">${esc(card.level)} · ${esc(card.pos)}</span>
+            ${srsMeta ? `<span class="badge badge-accent">Intervall: ${srsMeta.interval} Tag(e)</span>` : `<span class="badge badge-warn">Neue Karte</span>`}
+          </div>
+          <div class="flashcard-word ${genderClass(card.article)}">${esc(card.german)}</div>
+          ${card.ipa ? `<div class="muted">${esc(card.ipa)}</div>` : ''}
+          <div>
+            <button class="btn btn-sm btn-outline" id="btn-srs-speak">🔊 Aussprechen</button>
+            <button class="btn btn-sm btn-primary" id="btn-srs-flip">${srsFlipped ? 'Vorderseite' : 'Antwort &amp; Kontext zeigen'}</button>
+          </div>
+
+          ${
+            srsFlipped
+              ? `
+            <div style="border-top:1px solid var(--border); padding-top:14px; text-align:left; max-width:640px; margin:8px auto 0; width:100%;">
+              ${card.plural ? `<div><strong>Formen / Plural:</strong> ${esc(card.plural)}</div>` : ''}
+              <div><strong>English:</strong> ${esc(card.en)}</div>
+              <div class="rtl"><strong>العربية:</strong> ${esc(card.ar)}</div>
+              <div style="margin-top:8px; padding:10px; background:var(--surface-2); border-radius:10px;">
+                <strong>Beispiel:</strong> ${esc(card.exampleDe)}
+                ${helpBlock(card.exampleEn, card.exampleAr)}
+              </div>
+              ${card.collocations?.length ? `<div class="muted" style="margin-top:6px;"><strong>Kollokationen:</strong> ${esc(card.collocations.join(' · '))}</div>` : ''}
+              <div style="display:flex; gap:8px; justify-content:center; margin-top:14px; flex-wrap:wrap;">
+                <button class="btn btn-sm btn-danger srs-rate" data-q="1">1 · Nochmal (1 Tag)</button>
+                <button class="btn btn-sm btn-outline srs-rate" data-q="3">2 · Schwer</button>
+                <button class="btn btn-sm btn-accent srs-rate" data-q="4">3 · Gut</button>
+                <button class="btn btn-sm btn-primary srs-rate" data-q="5">4 · Leicht</button>
+              </div>
+            </div>`
+              : ''
+          }
+        </div>
+        <div class="muted" style="text-align:center; margin-top:10px;">Karte ${srsIndex + 1} von ${filtered.length} · Quelle: ${esc(card.source)}</div>`
+          : `<p class="muted">Keine Karten in diesem Filter.</p>`
+      }
+    </div>
+  `;
+
+  container.querySelector('#srs-filter')?.addEventListener('change', (e) => {
+    srsLevelFilter = e.target.value;
+    srsIndex = 0;
+    srsFlipped = false;
+    renderView();
+  });
+  container.querySelector('#btn-srs-speak')?.addEventListener('click', () => {
+    if (card) speakGerman(`${card.german}. ${card.exampleDe}`, appState.speechRate, selectedVoiceName);
+  });
+  container.querySelector('#btn-srs-flip')?.addEventListener('click', () => {
+    srsFlipped = !srsFlipped;
+    renderView();
+  });
+  container.querySelectorAll('.srs-rate').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const updated = reviewSrsCard(card.id, Number(btn.dataset.q));
+      showToast(`Gespeichert! Nächste Wiederholung in ${updated.interval} Tag(en).`);
+      srsIndex = (srsIndex + 1) % filtered.length;
+      srsFlipped = false;
+      renderView();
+    });
+  });
+}
+
+/* ==========================================================================
+   6. CEFR PLACEMENT TEST, PERIODIC ASSESSMENT & REVISION QUEUE VIEW
+   ========================================================================== */
+function renderAssessment(container) {
+  container.innerHTML = `
+    <div class="grid-2" style="margin-bottom:16px;">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">🎯 CEFR Einstufungstest (A1–C2)</h2>
+          <span class="badge">${PLACEMENT_QUESTIONS.length} Aufgaben</span>
+        </div>
+        <p class="muted" style="margin-top:0;">
+          Beantworte alle 12 Fragen, um dein präzises CEFR-Niveau (A1–C2) zu bestimmen.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:12px; max-height:520px; overflow-y:auto; padding-right:4px;">
+          ${PLACEMENT_QUESTIONS.map(
+            (q, i) => `
+            <div style="padding:12px; border:1px solid var(--border); border-radius:10px;">
+              <div style="display:flex; justify-content:space-between; gap:6px;">
+                <strong>${i + 1}. ${esc(q.promptDe)}</strong>
+                <span class="badge">${esc(q.level)} · ${esc(q.skill)}</span>
+              </div>
+              ${q.options
+                .map(
+                  (opt, oIdx) => `
+                <button class="quiz-option pl-opt"
+                        style="${placementAnswers[q.id] === oIdx ? 'border-color:var(--primary); background:var(--primary-soft); font-weight:600;' : ''}"
+                        data-qid="${esc(q.id)}" data-idx="${oIdx}">
+                  ${esc(opt)}
+                </button>`
+                )
+                .join('')}
+            </div>`
+          ).join('')}
+        </div>
+        <div style="margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <button class="btn btn-primary" id="btn-grade-placement">Einstufungstest auswerten</button>
+          <span class="muted">${Object.keys(placementAnswers).length} / ${PLACEMENT_QUESTIONS.length} beantwortet</span>
+        </div>
+        <div id="placement-result" style="margin-top:12px;"></div>
+      </section>
+
+      <div style="display:flex; flex-direction:column; gap:16px;">
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">📝 ${esc(PERIODIC_ASSESSMENT.titleDe)}</h2>
+            <span class="badge badge-accent">Multi-Skill</span>
+          </div>
+          <p class="muted" style="margin-top:0;">${esc(PERIODIC_ASSESSMENT.descriptionDe)}</p>
+          <div style="display:flex; flex-direction:column; gap:10px; max-height:360px; overflow-y:auto;">
+            ${PERIODIC_ASSESSMENT.questions
+              .map(
+                (q, i) => `
+              <div style="padding:10px; border:1px solid var(--border); border-radius:10px;">
+                <strong>${i + 1}. [${esc(q.skill)}] ${esc(q.promptDe)}</strong>
+                ${q.audioTextDe ? `<button class="btn btn-sm btn-accent pa-play-audio" data-audio="${esc(q.audioTextDe)}" style="margin-top:6px;">▶ Durchsage anhören</button>` : ''}
+                ${q.options
+                  .map(
+                    (opt, oIdx) => `
+                  <button class="quiz-option pa-opt"
+                          style="${periodicAnswers[q.id] === oIdx ? 'border-color:var(--primary); background:var(--primary-soft); font-weight:600;' : ''}"
+                          data-qid="${esc(q.id)}" data-idx="${oIdx}">
+                    ${esc(opt)}
+                  </button>`
+                  )
+                  .join('')}
+              </div>`
+              )
+              .join('')}
+          </div>
+          <button class="btn btn-accent" id="btn-grade-periodic" style="margin-top:12px;">Zwischenprüfung auswerten</button>
+          <div id="periodic-result" style="margin-top:10px;"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">🔁 Wiederholung (Frühere Fehler)</h2>
+            <button class="btn btn-sm btn-outline" id="btn-reset-progress">Fortschritt zurücksetzen</button>
+          </div>
+          ${
+            appState.revisionQueue.length === 0
+              ? `<p class="muted">Aktuell stehen keine offenen Wiederholungsaufgaben an.</p>`
+              : appState.revisionQueue
+                  .map(
+                    (item) => `
+                <div class="correction-card">
+                  <div><strong>${esc(item.promptDe)}</strong></div>
+                  <div><strong>Richtige Lösung:</strong> <span class="corr-fix">${esc(item.correctAnswer)}</span></div>
+                  <div class="muted">${esc(item.explanationDe)}</div>
+                  <button class="btn btn-sm btn-outline rev-done" data-id="${esc(item.id)}" style="margin-top:6px;">✅ Verstanden &amp; abhaken</button>
+                </div>`
+                  )
+                  .join('')
+          }
+        </section>
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll('.pl-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      placementAnswers[btn.dataset.qid] = Number(btn.dataset.idx);
+      renderView();
+    });
+  });
+
+  container.querySelector('#btn-grade-placement')?.addEventListener('click', () => {
+    let score = 0;
+    const details = PLACEMENT_QUESTIONS.map((q) => {
+      const ok = placementAnswers[q.id] === q.correctIndex;
+      if (ok) score += 1;
+      else {
+        addToRevisionQueue({
+          id: q.id,
+          promptDe: q.promptDe,
+          correctAnswer: q.options[q.correctIndex],
+          explanationDe: q.explanationDe,
+          skill: q.skill
+        });
+      }
+      return { q, ok };
+    });
+
+    const newLevel = calculateCefrFromScore(score, PLACEMENT_QUESTIONS.length);
+    appState.level = newLevel;
+    appState.placementDone = true;
+    saveState();
+    const levelSelect = document.getElementById('select-level');
+    if (levelSelect) levelSelect.value = newLevel;
+    recordSkillProgress('Prüfung', 6, 30);
+
+    const out = container.querySelector('#placement-result');
+    if (out) {
+      out.innerHTML = `
+        <div class="correction-card" style="border-left-color:var(--success);">
+          <strong>Ergebnis: ${score} / ${PLACEMENT_QUESTIONS.length} Punkte → CEFR-Niveau: ${esc(newLevel)}</strong>
+          <details style="margin-top:8px;">
+            <summary style="cursor:pointer; font-weight:600;">Lösungsschlüssel &amp; Erklärungen anzeigen</summary>
+            ${details
+              .map(
+                ({ q, ok }) => `
+              <div style="margin-top:8px; padding-top:6px; border-top:1px solid var(--border);">
+                <div>${ok ? '✅' : '❌'} <strong>${esc(q.promptDe)}</strong> → <em>${esc(q.options[q.correctIndex])}</em></div>
+                <div class="muted">${esc(q.explanationDe)} (${esc(q.source)})</div>
+              </div>`
+              )
+              .join('')}
+          </details>
+        </div>`;
+    }
+    showToast(`Einstufung abgeschlossen: Niveau ${newLevel}!`);
+  });
+
+  container.querySelectorAll('.pa-play-audio').forEach((btn) => {
+    btn.addEventListener('click', () => speakGerman(btn.dataset.audio, appState.speechRate, selectedVoiceName));
+  });
+  container.querySelectorAll('.pa-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      periodicAnswers[btn.dataset.qid] = Number(btn.dataset.idx);
+      renderView();
+    });
+  });
+  container.querySelector('#btn-grade-periodic')?.addEventListener('click', () => {
+    let score = 0;
+    const rows = PERIODIC_ASSESSMENT.questions.map((q) => {
+      const ok = periodicAnswers[q.id] === q.correctIndex;
+      if (ok) score += 1;
+      return { q, ok };
+    });
+    recordSkillProgress('Prüfung', score >= 4 ? 6 : 2, 25);
+    const out = container.querySelector('#periodic-result');
+    if (out) {
+      out.innerHTML = `
+        <div class="correction-card" style="border-left-color:var(--accent);">
+          <strong>Zwischenprüfung: ${score} / ${PERIODIC_ASSESSMENT.questions.length} richtig (${Math.round((score / PERIODIC_ASSESSMENT.questions.length) * 100)}%)</strong>
+          ${rows
+            .map(
+              ({ q, ok }) => `<div style="margin-top:6px;">${ok ? '✅' : '❌'} <strong>[${esc(q.skill)}]</strong> <em>${esc(q.options[q.correctIndex])}</em> — ${esc(q.explanationDe)}</div>`
+            )
+            .join('')}
+        </div>`;
+    }
+  });
+
+  container.querySelectorAll('.rev-done').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      removeFromRevisionQueue(btn.dataset.id);
+      renderView();
+    });
+  });
+
+  container.querySelector('#btn-reset-progress')?.addEventListener('click', () => {
+    resetState();
+    Object.assign(appState, loadState());
+    placementAnswers = {};
+    periodicAnswers = {};
+    showToast('Lernfortschritt zurückgesetzt.');
+    renderView();
+  });
+}
+
+/* ==========================================================================
+   INITIALIZATION
+   ========================================================================== */
+async function bootstrap() {
+  applyTheme(appState.theme);
+  initEmbedMode();
+  await detectBackendStatus();
+
+  const levelEl = document.getElementById('select-level');
+  if (levelEl) {
+    levelEl.value = appState.level;
+    levelEl.addEventListener('change', (e) => {
+      appState.level = e.target.value;
+      saveState();
+      if (currentView === 'tutor') initScenarioChat(selectedScenarioId);
+      renderView();
+      showToast(`CEFR-Niveau auf ${appState.level} umgestellt.`);
+    });
+  }
+
+  const langEl = document.getElementById('select-help-lang');
+  if (langEl) {
+    langEl.value = appState.helpLang;
+    langEl.addEventListener('change', (e) => {
+      appState.helpLang = e.target.value;
+      saveState();
+      renderView();
+    });
+  }
+
+  document.getElementById('btn-theme')?.addEventListener('click', () => {
+    appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
+    saveState();
+    applyTheme(appState.theme);
+  });
+
+  document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
+    document.getElementById('sidebar')?.classList.toggle('open');
+  });
+
+  document.querySelectorAll('.nav-item, .mnav-item').forEach((btn) => {
+    btn.addEventListener('click', () => setActiveNav(btn.dataset.view));
+  });
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.onvoiceschanged = () => {
+      if (currentView === 'tutor' && !liveSession?.active) renderView();
+    };
+  }
+
+  setActiveNav('dashboard');
+}
+
+bootstrap();

@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/tutor", "destination": "/api/tutor.js" },
+    { "source": "/api/tutor-stream", "destination": "/api/tutor-stream.js" },
+    { "source": "/api/livekit-token", "destination": "/api/livekit-token.js" },
+    { "source": "/api/realtime-session", "destination": "/api/realtime-session.js" },
+    { "source": "/(.*)", "destination": "/public/$1" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'self' https://sites.google.com https://*.sites.google.com https://*.googleusercontent.com https://*.google.com;"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "microphone=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\"), autoplay=(self \"https://sites.google.com\" \"https://*.googleusercontent.com\")"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        }
+      ]
+    }
+  ]
+}
