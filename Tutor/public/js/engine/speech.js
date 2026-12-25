@@ -18,6 +18,34 @@ export function getGermanVoices() {
   return voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
 }
 
+export function pickFemaleGermanVoice(preferredName = '') {
+  const deVoices = getGermanVoices();
+  if (!deVoices.length) return null;
+
+  if (preferredName) {
+    const exact = deVoices.find((v) => v.name === preferredName);
+    if (exact) return exact;
+  }
+
+  const preferredFemalePatterns = [
+    /katja/i,
+    /amala/i,
+    /vicki/i,
+    /clara/i,
+    /anna/i,
+    /hedda/i,
+    /google deutsch/i
+  ];
+  for (const pattern of preferredFemalePatterns) {
+    const match = deVoices.find((v) => pattern.test(v.name));
+    if (match) return match;
+  }
+
+  const malePattern = /conrad|killian|stefan|markus|florian|kasper|christoph|bernd|martin|yannick|daniel|david|klaus|männlich|\bmale\b/i;
+  const nonMale = deVoices.filter((v) => !malePattern.test(v.name));
+  return nonMale.find((v) => /google|natural|online|neural|female|weiblich/i.test(v.name)) || nonMale[0] || deVoices[0];
+}
+
 export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, onError) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onError?.('Sprachausgabe (Text-to-Speech) wird von diesem Browser leider nicht unterstützt.');
@@ -31,11 +59,7 @@ export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, o
     utterance.rate = Math.max(0.6, Math.min(1.4, Number(rate) || 0.95));
     utterance.pitch = 1.0;
 
-    const deVoices = getGermanVoices();
-    const chosen =
-      (voiceName && deVoices.find((v) => v.name === voiceName)) ||
-      deVoices.find((v) => /google|natural|online|katja|conrad|anna/i.test(v.name)) ||
-      deVoices[0];
+    const chosen = pickFemaleGermanVoice(voiceName);
     if (chosen) utterance.voice = chosen;
 
     utterance.onstart = () => onStart?.();
