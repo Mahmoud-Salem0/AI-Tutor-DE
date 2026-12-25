@@ -14,36 +14,39 @@ export function isEmbeddedIframe() {
 
 export function getGermanVoices() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
-  const voices = window.speechSynthesis.getVoices() || [];
-  return voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
+  const voices = (window.speechSynthesis.getVoices() || []).filter((v) => v.lang && v.lang.toLowerCase().startsWith('de'));
+  const rank = (v) => {
+    const n = String(v.name || '');
+    if (/google deutsch/i.test(n)) return 0;
+    if (/google/i.test(n)) return 1;
+    if (/katja|amala|vicki|clara|anna|petra|marlene|hedda|gisela/i.test(n) && /natural|online|neural/i.test(n)) return 2;
+    if (/natural|online|neural/i.test(n)) return 3;
+    return 4;
+  };
+  return voices.sort((a, b) => rank(a) - rank(b));
 }
 
 export function pickFemaleGermanVoice(preferredName = '') {
   const deVoices = getGermanVoices();
-  if (!deVoices.length) return null;
-
+  if (deVoices.length === 0) return null;
   if (preferredName) {
     const exact = deVoices.find((v) => v.name === preferredName);
     if (exact) return exact;
   }
-
-  const preferredFemalePatterns = [
-    /katja/i,
-    /amala/i,
-    /vicki/i,
-    /clara/i,
-    /anna/i,
-    /hedda/i,
-    /google deutsch/i
+  // Prefer Google Deutsch first, then other Google & natural German voices
+  const tiers = [
+    (v) => /google deutsch/i.test(v.name),
+    (v) => /google/i.test(v.name),
+    (v) => /katja|amala|vicki|clara|anna|petra|marlene|hedda|gisela/i.test(v.name) && /natural|online|neural/i.test(v.name),
+    (v) => /katja|amala|vicki|clara|anna|petra|marlene|hedda|gisela|female|weiblich/i.test(v.name),
+    (v) => /natural|online/i.test(v.name) && !/conrad|stefan|killian|florian|klaus|hans|markus|male/i.test(v.name),
+    (v) => !/conrad|stefan|killian|florian|klaus|hans|markus|male/i.test(v.name)
   ];
-  for (const pattern of preferredFemalePatterns) {
-    const match = deVoices.find((v) => pattern.test(v.name));
-    if (match) return match;
+  for (const matcher of tiers) {
+    const found = deVoices.find(matcher);
+    if (found) return found;
   }
-
-  const malePattern = /conrad|killian|stefan|markus|florian|kasper|christoph|bernd|martin|yannick|daniel|david|klaus|männlich|\bmale\b/i;
-  const nonMale = deVoices.filter((v) => !malePattern.test(v.name));
-  return nonMale.find((v) => /google|natural|online|neural|female|weiblich/i.test(v.name)) || nonMale[0] || deVoices[0];
+  return deVoices[0];
 }
 
 export function speakGerman(text, rate = 0.95, voiceName = '', onStart, onEnd, onError) {
