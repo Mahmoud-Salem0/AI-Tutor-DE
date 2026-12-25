@@ -1,8 +1,25 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "tutor": {
+      "root": "Tutor"
+    },
+    "voice-agent": {
+      "root": "voice-agent"
+    }
+  },
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "voice-agent"
+      }
+    },
+    {
       "source": "/(.*)",
-      "destination": "/Tutor/$1"
+      "destination": {
+        "service": "tutor"
+      }
     }
   ]
 }
