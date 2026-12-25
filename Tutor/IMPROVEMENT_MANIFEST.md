@@ -1,0 +1,71 @@
+# IMPROVEMENT_MANIFEST — DeutschMeister AI Autonomous Self-Learning System
+
+> **Mandatory Operational Entry Point:** Every autonomous learning, analysis, development, testing, and deployment cycle MUST read this manifest first, verify the current stable version, check previously rejected or rolled-back signatures to avoid repeating failures, and update the ledger after every validated change or rollback.
+
+## Current Release Metadata
+- **Application:** DeutschMeister AI (AI Deutsch Tutor)
+- **Current Stable Version:** `3.2.0`
+- **Authoritative Code Repository:** `https://github.com/Mahmoud-Salem0/AI-Tutor-DE` (`main`, subdirectory `Tutor/`)
+- **Live Production URL:** `https://ai-tutor-de.vercel.app`
+- **Google Drive Knowledge & Recovery Package:** `DeutschMeister_AI_v3.1.0_Complete_Project_Documentation_Updated_2026-12-25.docx` (`https://drive.google.com/file/d/10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c/view?usp=drivesdk`)
+- **Service Worker Cache:** `deutschmeister-shell-v11`
+
+## Autonomy Levels Policy
+- **Level 1 — Observe:** Collect and analyze runtime telemetry; detect recurring patterns; generate evidence-backed improvement proposals only.
+- **Level 2 — Adapt:** Automatically validate and apply safe prompt directives, personalization rules, provider routing weights, and non-destructive runtime configs.
+- **Level 3 — Develop:** Generate isolated code/config patches, create development branches/PRs, and execute automated unit, integration, security, and regression tests.
+- **Level 4 — Deploy:** Automatically execute staged deployment (`development` -> `staging` -> `production`) for predefined `LOW_RISK` changes passing all tests and baseline checks, with automatic regression rollback.
+- **Level 5 — Controlled Advanced Autonomy:** Broader architectural and code improvements subject to explicit administrator authorization gates.
+
+## Risk & Authorization Gates
+- **Auto-Eligible (`LOW_RISK`, Level 4+):** Validated prompt clarifications, provider routing score weights, voice timing threshold adjustments, retry/backoff tuning, non-breaking UI/UX hints.
+- **Explicit Authorization Required (`HIGH_RISK` — NEVER auto-deployed):** Authentication/RBAC changes, database schema migrations or destructive operations, security-sensitive headers/secrets/crypto, user data/privacy policy changes, major architectural rewrites, unverified AI-generated code.
+
+## Performance Baselines (Stable Reference)
+- **API Error Rate Ceiling:** `<= 5.0%` (rollback trigger if delta `>= +5.0%` or absolute `> 10.0%`)
+- **Voice First-Audio Latency Target:** `<= 2500 ms` (rollback trigger if degradation `>= +35%`)
+- **Negative Feedback Ceiling:** `<= 20.0%` (rollback trigger if delta `>= +15.0%`)
+- **Automated Verification Suites Required:** `verify-app.mjs` (10/10), `verify-v2.mjs` (10/10), `verify-v31.mjs` (9/9), `verify-voice-timing.mjs` (7/7), `verify-autonomous-system.mjs`
+
+## Approved & Deployed Improvements Ledger
+<!-- AUTONOMOUS_LEDGER_START -->
+```json
+{
+  "manifestVersion": 1,
+  "stableVersion": "3.2.0",
+  "lastUpdatedAt": "2026-12-25T19:45:00.000Z",
+  "driveRecoveryFileId": "10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c",
+  "approved": [
+    {
+      "id": "imp_baseline_security_20261225",
+      "signature": "security:headers-and-endpoint-guards",
+      "category": "security",
+      "riskLevel": "HIGH_RISK",
+      "status": "deployed",
+      "commits": ["02c896b", "b4658de", "010f2bd", "5b57e29"],
+      "summary": "Enforced HSTS, nosniff, rate limits, 403 TAB_ACCESS_DENIED, and quota checks on /api/tts, /api/livekit-token, /api/realtime-session."
+    },
+    {
+      "id": "imp_baseline_neural_voice_20261225",
+      "signature": "voice:google-neural-cloud-default",
+      "category": "voice",
+      "riskLevel": "LOW_RISK",
+      "status": "deployed",
+      "commits": ["e37e2c1", "3440666", "21f6dc3", "975fa1a", "25bc858"],
+      "summary": "Set Google Deutsch Neural Cloud (de-DE) as default voice across mobile and desktop."
+    },
+    {
+      "id": "imp_baseline_voice_timing_20261225",
+      "signature": "voice:adaptive-timing-and-generation-safe-bargein",
+      "category": "voice",
+      "riskLevel": "LOW_RISK",
+      "status": "deployed",
+      "commits": ["ca72c14", "a94c804", "676d945", "0b63c05", "eb21573", "8475d7c"],
+      "summary": "Patient adaptive silence presets (3.4-5.2s default), German Satzklammer clause awareness, RMS vocalization guard, and generation-safe barge-in."
+    }
+  ],
+  "rejectedOrFailed": [],
+  "rollbacks": []
+}
+```
+<!-- AUTONOMOUS_LEDGER_END -->
