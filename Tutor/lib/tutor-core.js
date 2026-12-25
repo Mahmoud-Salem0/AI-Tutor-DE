@@ -229,7 +229,7 @@ async function callGeminiWithFallback({ apiKey, modelsBase, envModel, requestBod
     if (attempt.ok) return attempt;
     lastStatus = attempt.status;
     lastDetail = attempt.detail;
-    if (attempt.status !== 404 && attempt.status !== 504) return attempt;
+    if (![404, 429, 500, 503, 504].includes(attempt.status)) return attempt;
   }
 
   const discovered = await discoverGeminiFlashModel(modelsBase, apiKey);
@@ -453,7 +453,7 @@ export async function streamTutorSse(payload, res, env = process.env) {
         streamResult = attempt;
         break;
       }
-      if (attempt.status !== 404) break;
+      if (![404, 429, 500, 503, 504].includes(attempt.status)) break;
     }
 
     if (!streamResult) {
