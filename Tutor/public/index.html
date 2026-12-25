@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>DeutschMeister AI — Live KI-Deutschtutor (A1–C2)</title>
   <meta name="description" content="Personalisierter KI-Deutschtutor (CEFR A1–C2) mit Echtzeit-Sprachgespräch, Grammatik-Korrekturen, 10 Lernmodulen, SM-2 Wortschatz, Übersetzer (DE/AR/EN) und Goethe/telc/ÖSD-Prüfungsvorbereitung." />
-  <meta name="theme-color" content="#1e40af" />
+  <meta name="theme-color" content="#1D4E89" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="DeutschMeister" />
@@ -27,12 +27,13 @@
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">DM</div>
         <div>
-          <div class="brand-title">DeutschMeister AI 2.0</div>
-          <div class="brand-sub">Live DaF-Coach · A1–C2</div>
+          <div class="brand-title">DeutschMeister AI <span class="version-pill">v3.0.0</span></div>
+          <div class="brand-sub">DaF-Akademie · CEFR A1–C2</div>
         </div>
       </div>
 
       <nav class="nav-list" aria-label="Bereiche">
+        <div class="nav-group-label">Lernen</div>
         <button type="button" class="nav-item active" data-view="dashboard" aria-current="page">
           <span class="nav-icon" aria-hidden="true">🏠</span>
           <span>Dashboard</span>
@@ -50,6 +51,8 @@
           <span class="nav-icon" aria-hidden="true">🧠</span>
           <span>Wortschatz (SRS)</span>
         </button>
+
+        <div class="nav-group-label">Praxis &amp; Prüfung</div>
         <button type="button" class="nav-item" data-view="translator">
           <span class="nav-icon" aria-hidden="true">🌐</span>
           <span>Übersetzer &amp; Hilfe</span>
@@ -58,6 +61,8 @@
           <span class="nav-icon" aria-hidden="true">🎯</span>
           <span>Prüfung &amp; Statistik</span>
         </button>
+
+        <div class="nav-group-label">Konto &amp; System</div>
         <button type="button" class="nav-item" data-view="settings">
           <span class="nav-icon" aria-hidden="true">⚙️</span>
           <span>Profil &amp; Einstellungen</span>
@@ -71,7 +76,7 @@
       <div class="sidebar-footer">
         <div id="sidebar-user-chip" class="user-chip hidden" aria-label="Angemeldeter Benutzer"></div>
         <button type="button" id="btn-logout" class="btn btn-sm btn-outline hidden" style="width:100%;">
-          🚪 Abmelden
+          Abmelden
         </button>
         <button type="button" id="btn-install-pwa" class="btn btn-sm btn-accent hidden" style="width:100%;">
           📲 Als App installieren
@@ -81,7 +86,7 @@
           <span id="ai-mode-text">Lern-Engine aktiv</span>
         </div>
         <div class="sources-mini">
-          Goethe-Institut · DW · Duden · IDS · CEFR · telc · ÖSD
+          Goethe-Institut · DW · Duden · IDS · CEFR · telc · ÖSD · v3.0.0
         </div>
       </div>
     </aside>

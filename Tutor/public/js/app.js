@@ -1,4 +1,4 @@
-/**
+﻿/**
  * DeutschMeister AI — Upgraded Live Conversational SPA Controller
  * Features:
  * - Dedicated Live Voice Studio (One-button hands-free start, 60fps waveform visualizer,
@@ -478,14 +478,29 @@ function renderDashboard(container) {
     return !meta || (meta.nextReview && meta.nextReview <= nowTs);
   }).length;
 
+  const goalPct = Math.min(100, Math.round((appState.todayMinutes / Math.max(1, appState.dailyGoalMinutes || 20)) * 100));
+  const skillEntries = Object.entries(appState.skills || {});
+
   container.innerHTML = `
     <div class="card card-hero" style="margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
-      <div>
-        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Flaggschiff: Echtzeit-Sprachtutor</div>
+      <div style="flex:1 1 320px;">
+        <div class="badge badge-accent" style="margin-bottom:6px;">🎙️ Empfohlener nächster Schritt · CEFR ${esc(appState.level)}</div>
         <h2 class="card-title" style="font-size:1.15rem;">Starte jetzt eine echte Live-Deutschstunde mit Clara</h2>
-        <div class="muted">Freies Gespräch ohne Themenzwang, Echtzeit-Streaming, sofortige Unterbrechung &amp; Grammatik-Coaching.</div>
+        <div class="muted">Freies Gespräch ohne Themenzwang, 8-Zustands-Sprachstudio, sofortige Unterbrechung &amp; Grammatik-Coaching.</div>
+        <div class="goal-progress-wrap">
+          <div class="goal-progress-meta">
+            <span>Tagesziel: <strong>${appState.todayMinutes} / ${appState.dailyGoalMinutes} Min.</strong></span>
+            <span><strong>${goalPct}%</strong> erreicht</span>
+          </div>
+          <div class="goal-progress-track" role="progressbar" aria-valuenow="${goalPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Tagesziel Fortschritt">
+            <div class="goal-progress-fill" style="width:${goalPct}%;"></div>
+          </div>
+        </div>
       </div>
-      <button type="button" class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch starten</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="dash-hero-live">🎙️ Live-Gespräch starten</button>
+        <button type="button" class="btn btn-outline rec-go-btn" data-view="assessment" data-mod="">🎯 Prüfungsstudio</button>
+      </div>
     </div>
 
     <div class="grid-4" style="margin-bottom:16px;">
@@ -519,6 +534,26 @@ function renderDashboard(container) {
       </div>
     </div>
 
+    <section class="card" style="margin-bottom:16px;" aria-label="CEFR Kompetenzprofil">
+      <div class="card-header">
+        <h2 class="card-title">📊 CEFR-Kompetenzprofil (${esc(appState.level)})</h2>
+        <span class="badge">Durchschnitt: ${avgSkill}%</span>
+      </div>
+      <div class="skill-bars-grid">
+        ${skillEntries
+          .map(
+            ([sk, val]) => `
+          <div class="skill-bar-row">
+            <div class="skill-bar-head"><span>${esc(sk)}</span><span>${Math.round(val)}%</span></div>
+            <div class="goal-progress-track" role="progressbar" aria-valuenow="${Math.round(val)}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(sk)}">
+              <div class="goal-progress-fill" style="width:${Math.min(100, Math.round(val))}%; background:${val >= 75 ? 'var(--success)' : val >= 45 ? 'var(--primary)' : 'var(--cta)'};"></div>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>
+    </section>
+
     <div class="grid-2" style="margin-bottom:16px;">
       <section class="card">
         <div class="card-header">
@@ -527,7 +562,7 @@ function renderDashboard(container) {
         </div>
         <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; align-items:center;">
           <input id="dash-goal-input" type="text" value="${esc(appState.learningGoal)}" style="flex:1 1 260px; min-width:0; width:100%;" aria-label="Persönliches Lernziel" />
-          <button class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
+          <button type="button" class="btn btn-sm btn-outline" id="dash-goal-save">Speichern</button>
         </div>
         ${helpBlock(
           'Your daily German path adapts automatically based on placement results, weak skills, and due vocabulary.',
@@ -542,7 +577,7 @@ function renderDashboard(container) {
                 <div style="font-weight:700; font-size:0.94rem;">${esc(r.titleDe)}</div>
                 <div class="muted">${esc(r.reasonDe)}</div>
               </div>
-              <button class="btn btn-sm btn-primary rec-go-btn" data-view="${esc(r.actionView)}" data-mod="${esc(r.moduleId || '')}">
+              <button type="button" class="btn btn-sm btn-primary rec-go-btn" data-view="${esc(r.actionView)}" data-mod="${esc(r.moduleId || '')}">
                 Starten →
               </button>
             </div>`
@@ -554,7 +589,7 @@ function renderDashboard(container) {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Fortschritt nach Sprachfertigkeit</h2>
-          <button class="btn btn-sm btn-outline" id="dash-go-assessment">Einstufungstest</button>
+          <button type="button" class="btn btn-sm btn-outline" id="dash-go-assessment">Einstufungstest</button>
         </div>
         ${Object.entries(appState.skills)
           .map(
@@ -698,8 +733,8 @@ function updateChatDomOnly() {
         ${
           m.role === 'assistant'
             ? `<div class="msg-actions">
-                <button class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button>
-                ${listeningModeHidden ? `<button class="btn btn-sm btn-outline btn-reveal-msg" data-idx="${idx}">👁️ Text zeigen</button>` : ''}
+                <button type="button" class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button>
+                ${listeningModeHidden ? `<button type="button" class="btn btn-sm btn-outline btn-reveal-msg" data-idx="${idx}">👁️ Text zeigen</button>` : ''}
                 ${renderFeedbackStarsHtml(idx, m.textDe)}
               </div>`
             : ''
@@ -765,13 +800,31 @@ function ensureLiveSession() {
   liveSession = new LiveVoiceSession({
     onStateChange: (state, detail, transport) => {
       const orb = document.getElementById('btn-live-orb');
+      const statePill = document.getElementById('live-state-pill');
       const statusText = document.getElementById('live-status-text');
       const transportBadge = document.getElementById('live-transport-badge');
       const pauseBtn = document.getElementById('btn-live-pause');
       const endBtn = document.getElementById('btn-live-end');
       const interruptBtn = document.getElementById('btn-live-interrupt');
 
-      if (statusText) statusText.textContent = detail || state;
+      const stateMeta = {
+        idle: { cls: 'state-idle', label: '🟢 Bereit', orb: '', icon: '🎙️' },
+        connecting: { cls: 'state-thinking', label: '⏳ Verbindet…', orb: 'live-thinking', icon: '⏳' },
+        listening: { cls: 'state-listening', label: '🎙️ Hört zu', orb: 'live-listening', icon: '🎙️' },
+        thinking: { cls: 'state-thinking', label: '⏳ Verarbeitet…', orb: 'live-thinking', icon: '⏳' },
+        speaking: { cls: 'state-speaking', label: '🔊 Spricht', orb: 'live-speaking', icon: '🔊' },
+        waiting: { cls: 'state-waiting', label: '💬 Wartet', orb: 'live-waiting', icon: '⏳' },
+        paused: { cls: 'state-paused', label: '⏸ Pausiert', orb: 'live-paused', icon: '⏸' },
+        interrupted: { cls: 'state-interrupted', label: '✋ Unterbrochen', orb: 'live-interrupted', icon: '✋' },
+        error: { cls: 'state-error', label: '⚠️ Verbindungsfehler', orb: 'live-error', icon: '⚠️' }
+      };
+      const meta = stateMeta[state] || stateMeta.idle;
+
+      if (statePill) {
+        statePill.className = `voice-state-pill ${meta.cls}`;
+        statePill.textContent = meta.label;
+      }
+      if (statusText) statusText.textContent = detail || meta.label;
       if (transportBadge) {
         transportBadge.textContent =
           transport === 'openai-realtime-webrtc'
@@ -782,25 +835,8 @@ function ensureLiveSession() {
       }
       syncLiveTimer(liveSession.active, liveSession.paused);
       if (orb) {
-        orb.className = 'voice-orb-btn';
-        if (state === 'listening') {
-          orb.classList.add('live-listening');
-          orb.textContent = '🎙️';
-        } else if (state === 'speaking') {
-          orb.classList.add('live-speaking');
-          orb.textContent = '🔊';
-        } else if (state === 'waiting') {
-          orb.classList.add('live-waiting');
-          orb.textContent = '⏳';
-        } else if (state === 'paused') {
-          orb.classList.add('live-paused');
-          orb.textContent = '⏸';
-        } else if (state === 'thinking' || state === 'connecting') {
-          orb.classList.add('live-thinking');
-          orb.textContent = '⏳';
-        } else {
-          orb.textContent = '🎙️';
-        }
+        orb.className = meta.orb ? `voice-orb-btn ${meta.orb}` : 'voice-orb-btn';
+        orb.textContent = meta.icon;
       }
       if (pauseBtn) {
         pauseBtn.disabled = !liveSession.active;
@@ -941,6 +977,7 @@ function renderTutor(container) {
               <div>
                 <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
                   <strong style="font-size:1.04rem; font-family:var(--font-display);">Live-Gespräch (Clara)</strong>
+                  <span id="live-state-pill" class="voice-state-pill state-idle" role="status" aria-live="polite">🟢 Bereit</span>
                   <span id="live-transport-badge" class="badge badge-accent">Hands-Free VAD + SSE</span>
                   <span id="live-timer-badge" class="badge timer-pill" aria-label="Gesprächsdauer">⏱ ${formatTimer(liveElapsedSec)}</span>
                   <span id="live-latency-badge" class="badge hidden">⚡ --s</span>
@@ -1266,7 +1303,7 @@ function renderTranslator(container) {
             <option value="ar-de">العربية → Deutsch</option>
             <option value="en-de">English → Deutsch</option>
           </select>
-          <button class="btn btn-primary" id="btn-translate">Analysieren &amp; Übersetzen</button>
+          <button type="button" class="btn btn-primary" id="btn-translate">Analysieren &amp; Übersetzen</button>
         </div>
 
         <textarea id="tr-input" rows="4" style="width:100%;" placeholder="Gib ein Wort oder einen Satz ein (DE, AR oder EN) …"></textarea>
@@ -1275,10 +1312,10 @@ function renderTranslator(container) {
           <div class="muted" style="margin-bottom:6px;">Schnellbeispiele:</div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             ${PHRASE_TRANSLATIONS.map(
-              (p) => `<button class="btn btn-sm btn-outline tr-sample" data-text="${esc(p.de)}">${esc(p.de.slice(0, 38))}…</button>`
+              (p) => `<button type="button" class="btn btn-sm btn-outline tr-sample" data-text="${esc(p.de)}">${esc(p.de.slice(0, 38))}…</button>`
             ).join('')}
-            <button class="btn btn-sm btn-outline tr-sample" data-text="die Herausforderung">die Herausforderung</button>
-            <button class="btn btn-sm btn-outline tr-sample" data-text="nachhaltig">nachhaltig</button>
+            <button type="button" class="btn btn-sm btn-outline tr-sample" data-text="die Herausforderung">die Herausforderung</button>
+            <button type="button" class="btn btn-sm btn-outline tr-sample" data-text="nachhaltig">nachhaltig</button>
           </div>
         </div>
       </section>
@@ -1338,8 +1375,8 @@ function renderTranslationResultHtml(r) {
     <div class="card-header">
       <h3 class="card-title">Ergebnis &amp; Sprachanalyse</h3>
       <div style="display:flex; gap:6px;">
-        <button class="btn btn-sm btn-outline" id="btn-tr-speak">🔊 Vorlesen</button>
-        <button class="btn btn-sm btn-accent" id="btn-tr-add-srs">＋ Zu SRS</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-tr-speak">🔊 Vorlesen</button>
+        <button type="button" class="btn btn-sm btn-accent" id="btn-tr-add-srs">＋ Zu SRS</button>
       </div>
     </div>
     <div style="font-size:1.05rem; font-weight:700; margin-bottom:8px;">${esc(r.german)}</div>
@@ -1400,7 +1437,7 @@ function renderModules(container) {
     <div class="module-grid">
       ${LEARNING_MODULES.map(
         (m) => `
-        <button class="module-tile ${m.id === mod.id ? 'active' : ''}" data-mod="${esc(m.id)}">
+        <button type="button" class="module-tile ${m.id === mod.id ? 'active' : ''}" data-mod="${esc(m.id)}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span style="font-size:1.3rem;">${m.icon}</span>
             <span class="badge">Modul ${m.number}</span>
@@ -1439,7 +1476,7 @@ function renderModules(container) {
                   <div style="font-weight:600; white-space:pre-line;">${esc(ex.de)}</div>
                   ${helpBlock(ex.en, ex.ar)}
                 </div>
-                <button class="btn btn-sm btn-outline mod-speak" data-text="${esc(ex.de)}">🔊</button>
+                <button type="button" class="btn btn-sm btn-outline mod-speak" data-text="${esc(ex.de)}">🔊</button>
               </div>`
               )
               .join('')}
@@ -1453,8 +1490,8 @@ function renderModules(container) {
           ? `<div class="card" style="background:var(--surface-2); margin-bottom:12px;">
               <h3 class="card-title">🎧 ${esc(mod.listeningAudio.titleDe)}</h3>
               <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
-                <button class="btn btn-accent btn-sm" id="btn-mod-listen-play">▶ Hörtext abspielen (${appState.speechRate}×)</button>
-                <button class="btn btn-outline btn-sm" id="btn-mod-listen-toggle">👁️ Transkript ein-/ausblenden</button>
+                <button type="button" class="btn btn-accent btn-sm" id="btn-mod-listen-play">▶ Hörtext abspielen (${appState.speechRate}×)</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-mod-listen-toggle">👁️ Transkript ein-/ausblenden</button>
               </div>
               <p id="mod-listen-transcript" class="hidden" style="margin-top:10px; background:var(--surface); padding:10px; border-radius:8px;">${esc(mod.listeningAudio.transcriptDe)}</p>
             </div>`
@@ -1467,8 +1504,8 @@ function renderModules(container) {
               <h3 class="card-title">🎙️ Aktive Sprechübung</h3>
               <p style="margin:6px 0;">${esc(mod.speakingPractice.promptDe)}</p>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" id="btn-mod-speak-mic">🎙️ Jetzt sprechen</button>
-                <button class="btn btn-outline btn-sm" id="btn-mod-speak-model">🔊 Musterantwort anhören</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-mod-speak-mic">🎙️ Jetzt sprechen</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-mod-speak-model">🔊 Musterantwort anhören</button>
               </div>
               <div id="mod-speak-output" class="muted" style="margin-top:8px;"></div>
               <details style="margin-top:8px;">
@@ -1486,7 +1523,7 @@ function renderModules(container) {
               <p style="margin:6px 0;">${esc(mod.writingTask.promptDe)}</p>
               <textarea id="mod-writing-input" rows="5" style="width:100%;" placeholder="Schreibe hier deinen deutschen Text …"></textarea>
               <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" id="btn-mod-writing-check">✅ Text prüfen &amp; Feedback erhalten</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-mod-writing-check">✅ Text prüfen &amp; Feedback erhalten</button>
               </div>
               <div id="mod-writing-feedback" style="margin-top:10px;"></div>
               <details style="margin-top:8px;">
@@ -1511,7 +1548,7 @@ function renderModules(container) {
               ${ex.options
                 .map(
                   (opt, oIdx) => `
-                <button class="quiz-option mod-ex-opt" data-ex="${esc(ex.id)}" data-idx="${oIdx}" data-correct="${ex.correctIndex}" data-skill="${esc(mod.skill)}">
+                <button type="button" class="quiz-option mod-ex-opt" data-ex="${esc(ex.id)}" data-idx="${oIdx}" data-correct="${ex.correctIndex}" data-skill="${esc(mod.skill)}">
                   ${esc(opt)}
                 </button>`
                 )
@@ -1656,8 +1693,8 @@ function renderSrs(container) {
           <div class="flashcard-word ${genderClass(card.article)}">${esc(card.german)}</div>
           ${card.ipa ? `<div class="muted">${esc(card.ipa)}</div>` : ''}
           <div>
-            <button class="btn btn-sm btn-outline" id="btn-srs-speak">🔊 Aussprechen</button>
-            <button class="btn btn-sm btn-primary" id="btn-srs-flip">${srsFlipped ? 'Vorderseite' : 'Antwort &amp; Kontext zeigen'}</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-srs-speak">🔊 Aussprechen</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-srs-flip">${srsFlipped ? 'Vorderseite' : 'Antwort &amp; Kontext zeigen'}</button>
           </div>
 
           ${
@@ -1673,10 +1710,10 @@ function renderSrs(container) {
               </div>
               ${card.collocations?.length ? `<div class="muted" style="margin-top:6px;"><strong>Kollokationen:</strong> ${esc(card.collocations.join(' · '))}</div>` : ''}
               <div style="display:flex; gap:8px; justify-content:center; margin-top:14px; flex-wrap:wrap;">
-                <button class="btn btn-sm btn-danger srs-rate" data-q="1">1 · Nochmal (1 Tag)</button>
-                <button class="btn btn-sm btn-outline srs-rate" data-q="3">2 · Schwer</button>
-                <button class="btn btn-sm btn-accent srs-rate" data-q="4">3 · Gut</button>
-                <button class="btn btn-sm btn-primary srs-rate" data-q="5">4 · Leicht</button>
+                <button type="button" class="btn btn-sm btn-danger srs-rate" data-q="1">1 · Nochmal (1 Tag)</button>
+                <button type="button" class="btn btn-sm btn-outline srs-rate" data-q="3">2 · Schwer</button>
+                <button type="button" class="btn btn-sm btn-accent srs-rate" data-q="4">3 · Gut</button>
+                <button type="button" class="btn btn-sm btn-primary srs-rate" data-q="5">4 · Leicht</button>
               </div>
             </div>`
               : ''
@@ -2054,7 +2091,7 @@ function renderAssessment(container) {
         <section class="card">
           <div class="card-header">
             <h2 class="card-title">🔁 Wiederholung (Frühere Fehler)</h2>
-            <button class="btn btn-sm btn-outline" id="btn-reset-progress">Fortschritt zurücksetzen</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-reset-progress">Fortschritt zurücksetzen</button>
           </div>
           ${
             appState.revisionQueue.length === 0
@@ -2071,7 +2108,7 @@ function renderAssessment(container) {
                       ? `<div class="exam-trilingual-ar" dir="rtl" lang="ar" style="font-size:0.82rem; margin-top:4px;">${esc(item.explanationAr)}</div>`
                       : ''
                   }
-                  <button class="btn btn-sm btn-outline rev-done" data-id="${esc(item.id)}" style="margin-top:6px;">✅ Verstanden &amp; abhaken</button>
+                  <button type="button" class="btn btn-sm btn-outline rev-done" data-id="${esc(item.id)}" style="margin-top:6px;">✅ Verstanden &amp; abhaken</button>
                 </div>`
                   )
                   .join('')
@@ -2528,6 +2565,25 @@ function bootstrap() {
       if (currentView === 'tutor' && !liveSession?.active) renderView();
     };
   }
+
+  // Real-time online/offline connectivity feedback
+  const syncConnectivityBanner = () => {
+    const banner = document.getElementById('global-banner');
+    if (!banner) return;
+    if (!navigator.onLine) {
+      banner.classList.remove('hidden');
+      banner.textContent = '⚠️ Offline-Modus aktiv: Kuratierte Lernmodule, SRS-Karten und der 42-Aufgaben-Prüfungspool bleiben nutzbar. Live-KI benötigt Internet.';
+    } else if (banner.textContent.includes('Offline-Modus')) {
+      banner.classList.add('hidden');
+      banner.textContent = '';
+    }
+  };
+  window.addEventListener('offline', syncConnectivityBanner);
+  window.addEventListener('online', () => {
+    syncConnectivityBanner();
+    showToast('Internetverbindung wiederhergestellt.');
+  });
+  syncConnectivityBanner();
 
   // Render immediately without blocking on backend cold-start (supports ?view=tutor deep-link)
   const requestedView = new URLSearchParams(window.location.search).get('view');

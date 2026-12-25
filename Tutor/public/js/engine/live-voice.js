@@ -395,8 +395,13 @@ export class LiveVoiceSession {
       this.cb.onBargeIn?.(stopMs);
       if (this.active && !this.paused) {
         this.waitingForUser = false;
-        this.setState('listening', 'Unterbrochen — ich höre dir zu!');
-        this._resumeRecognitionAfterSpeech(100);
+        this.setState('interrupted', 'Unterbrochen — ich höre dir sofort zu!');
+        this._resumeRecognitionAfterSpeech(120);
+        setTimeout(() => {
+          if (this.active && !this.paused && this.state === 'interrupted') {
+            this.setState('listening', 'Ich höre zu — sprich einfach weiter!');
+          }
+        }, 650);
       }
     }
     return stopMs;

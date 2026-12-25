@@ -4,36 +4,41 @@
    ========================================================================== */
 
 :root {
-  --bg: #f6f8fb;
-  --surface: #ffffff;
-  --surface-2: #f0f4f9;
-  --surface-hover: #e8eef6;
-  --border: #dfe6f0;
-  --border-strong: #c8d3e3;
-  --text: #101828;
-  --text-muted: #475467;
-  --primary: #1e40af;
-  --primary-hover: #1e3a8a;
-  --primary-soft: #e8efff;
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: #e6f7f4;
-  --danger: #be123c;
-  --danger-soft: #ffe4e8;
-  --warning: #b45309;
-  --warning-soft: #fef3c7;
-  --success: #15803d;
-  --success-soft: #dcfce7;
-  --der: #1d4ed8;
-  --die: #be123c;
-  --das: #047857;
+  /* Akademie Warm — Calm, High-Contrast Educational Light Palette (WCAG 2.2 AA Verified) */
+  --bg: #F8F7F4;
+  --surface: #FFFFFF;
+  --surface-2: #F1F0EC;
+  --surface-hover: #E8E6E0;
+  --border: #DFDDD6;
+  --border-strong: #C5C2B8;
+  --text: #18202C;
+  --text-muted: #4E5B6E;
+  --primary: #1D4E89;
+  --primary-hover: #163D6B;
+  --primary-soft: #EBF2FA;
+  --accent: #0F6D66;
+  --accent-hover: #0B554F;
+  --accent-soft: #E6F4F2;
+  --cta: #B45309;
+  --cta-soft: #FEF3DC;
+  --danger: #B42318;
+  --danger-soft: #FEECEB;
+  --warning: #9A4B06;
+  --warning-soft: #FEF3DC;
+  --success: #146C43;
+  --success-soft: #E8F5EE;
+  --info: #175CD3;
+  --info-soft: #EBF3FE;
+  --der: #1D4E89;
+  --die: #B42318;
+  --das: #146C43;
 
   --radius: 14px;
   --radius-sm: 10px;
   --radius-xs: 8px;
-  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
-  --shadow: 0 4px 16px rgba(16, 24, 40, 0.06);
-  --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.12);
+  --shadow-sm: 0 1px 2px rgba(24, 32, 44, 0.05);
+  --shadow: 0 4px 16px rgba(24, 32, 44, 0.06);
+  --shadow-lg: 0 12px 32px rgba(24, 32, 44, 0.11);
 
   --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans Arabic', sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans Arabic', sans-serif;
@@ -45,29 +50,34 @@
 }
 
 [data-theme="dark"] {
-  --bg: #0b1120;
-  --surface: #121b2e;
-  --surface-2: #19243c;
-  --surface-hover: #21304f;
-  --border: #263452;
-  --border-strong: #374a70;
-  --text: #f1f5f9;
-  --text-muted: #9eb0cc;
-  --primary: #60a5fa;
-  --primary-hover: #3b82f6;
-  --primary-soft: rgba(96, 165, 250, 0.16);
-  --accent: #2dd4bf;
-  --accent-hover: #14b8a6;
-  --accent-soft: rgba(45, 212, 191, 0.14);
-  --danger: #fb7185;
-  --danger-soft: rgba(251, 113, 133, 0.16);
-  --warning: #fbbf24;
+  /* Nachtstudio — Low-Glare Educational Dark Palette (WCAG 2.2 AA Verified) */
+  --bg: #0E141F;
+  --surface: #161F2E;
+  --surface-2: #1E2A3D;
+  --surface-hover: #26354D;
+  --border: #2B3A52;
+  --border-strong: #3E506E;
+  --text: #F1F5F9;
+  --text-muted: #9BA9BD;
+  --primary: #6BA6FF;
+  --primary-hover: #93BFFF;
+  --primary-soft: rgba(107, 166, 255, 0.16);
+  --accent: #3DD2C4;
+  --accent-hover: #63E0D4;
+  --accent-soft: rgba(61, 210, 196, 0.16);
+  --cta: #F5B942;
+  --cta-soft: rgba(245, 185, 66, 0.16);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --warning: #FBBF24;
   --warning-soft: rgba(251, 191, 36, 0.16);
-  --success: #4ade80;
+  --success: #4ADE80;
   --success-soft: rgba(74, 222, 128, 0.16);
-  --der: #60a5fa;
-  --die: #fb7185;
-  --das: #34d399;
+  --info: #60A5FA;
+  --info-soft: rgba(96, 165, 250, 0.16);
+  --der: #6BA6FF;
+  --die: #F87171;
+  --das: #4ADE80;
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow: 0 6px 22px rgba(0, 0, 0, 0.36);
   --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.5);
@@ -1640,4 +1650,161 @@ body.embed-mode .sidebar .nav-item {
 .umlaut-btn:hover {
   border-color: var(--primary);
   background: var(--primary-soft);
+}
+
+/* ==========================================================================
+   V3.0.0 DESIGN SYSTEM — WCAG 2.2 AA, GROUPED NAV, 8-STATE VOICE, PROGRESS
+   ========================================================================== */
+:focus-visible {
+  outline: 3px solid var(--primary) !important;
+  outline-offset: 2px !important;
+}
+
+.version-pill {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  vertical-align: middle;
+  margin-left: 4px;
+}
+
+.nav-group-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 10px 12px 4px;
+}
+
+.nav-group-label:first-child {
+  padding-top: 2px;
+}
+
+/* WCAG 2.2 AA Touch Targets (44px minimum on interactive controls) */
+.btn, .icon-btn, .nav-item, .quiz-option, .mnav-item {
+  min-height: 44px;
+}
+
+.btn-sm {
+  min-height: 36px;
+}
+
+/* Dashboard Daily Goal & CEFR 6-Skill Mastery Bars */
+.goal-progress-wrap {
+  margin-top: 10px;
+}
+
+.goal-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+
+.goal-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.goal-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.skill-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 16px;
+  margin-top: 10px;
+}
+
+.skill-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.skill-bar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+/* 8-State Live Voice Status Pill (Icon + Text + Semantic Color, Never Color Alone) */
+.voice-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.voice-state-pill.state-idle { background: var(--surface-2); color: var(--text-muted); border-color: var(--border); }
+.voice-state-pill.state-listening { background: var(--success-soft); color: var(--success); border-color: var(--success); }
+.voice-state-pill.state-thinking { background: var(--info-soft); color: var(--info); border-color: var(--info); }
+.voice-state-pill.state-speaking { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
+.voice-state-pill.state-waiting { background: var(--warning-soft); color: var(--warning); border-color: var(--warning); }
+.voice-state-pill.state-paused { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+.voice-state-pill.state-interrupted { background: var(--cta-soft); color: var(--cta); border-color: var(--cta); }
+.voice-state-pill.state-error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+
+.voice-orb-btn.live-interrupted {
+  background: var(--cta) !important;
+  color: #fff !important;
+}
+
+.voice-orb-btn.live-error {
+  background: var(--danger) !important;
+  color: #fff !important;
+}
+
+/* Responsive Table & Modal Safety */
+.table-scroll, .admin-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.v2-modal-card, .auth-card {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+[data-theme="dark"] .btn-primary {
+  color: #0E141F;
+}
+
+[data-theme="dark"] .btn-accent {
+  color: #0E141F;
+}
+
+@media (max-width: 640px) {
+  .mobile-bottom-nav {
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .mnav-item {
+    min-height: 48px;
+    font-size: 0.72rem;
+  }
+  .grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
