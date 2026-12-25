@@ -687,8 +687,7 @@ export class LiveVoiceSession {
         if (gen !== this._playbackGen) return false;
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('
-');
+        const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || '';
 
         for (const line of lines) {
