@@ -152,27 +152,39 @@ async function generateAiFreshExam() {
   examState.graded = false;
   examState.results = null;
   renderView();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 22000);
   try {
     const lv = examState.targetLevel === 'ALL' ? appState.level || 'B1' : examState.targetLevel;
-    const focus = examState.skillFocus === 'ALL' ? 'alle Aufgabentypen (choice, cloze, reorder, error_fix, reading, listening)' : examState.skillFocus;
+    const focus =
+      examState.skillFocus === 'ALL'
+        ? 'gemischte Aufgabentypen (choice, cloze, reorder, error_fix, reading, listening)'
+        : examState.skillFocus;
+    const qCount = Math.min(examState.count || 6, 6);
     const res = await fetch('/api/tutor', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
+      signal: controller.signal,
       body: JSON.stringify({
         mode: 'exam-generate',
         level: lv,
-        message: `Erstelle ${Math.min(examState.count || 6, 8)} abwechslungsreiche, authentische Deutsch-Prüfungsaufgaben auf Niveau ${lv} (Fokus: ${focus}) mit englischer und arabischer Übersetzung/Erklärung.`
+        message: `Erstelle genau ${qCount} abwechslungsreiche, authentische Deutsch-Prüfungsaufgaben auf Niveau ${lv} (Fokus: ${focus}) mit englischer und arabischer Übersetzung/Erklärung als reines JSON-Objekt { "questions": [...] }.`
       })
     });
-    const data = await res.json().catch(() => ({}));
+    const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      throw new Error(payload.error || `HTTP ${res.status}`);
     }
-    const rawText = String(data.reply || data.text || '').trim();
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(rawText);
-    const list = Array.isArray(parsed.questions) ? parsed.questions : [];
+    let parsed = null;
+    if (payload.data && typeof payload.data === 'object') {
+      parsed = payload.data;
+    } else {
+      const rawText = String(payload.reply || payload.text || payload.data || '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(rawText);
+    }
+    const list = Array.isArray(parsed?.questions) ? parsed.questions : [];
     if (!list.length) throw new Error('Keine gültigen Aufgaben erhalten.');
     examState.questions = list.map((item, idx) =>
       prepareQuestionInstance({
@@ -205,10 +217,12 @@ async function generateAiFreshExam() {
     fetchMyUsageQuota();
     showToast(`${examState.questions.length} brandneue KI-Aufgaben erstellt!`);
   } catch (err) {
-    examState.aiError = `KI-Test konnte nicht erstellt werden (${err.message}). Kuratierter Pool wird als Fallback geladen.`;
+    const msg = err?.name === 'AbortError' ? 'Zeitüberschreitung (22s)' : err.message;
+    examState.aiError = `KI-Test konnte nicht erstellt werden (${msg}). Kuratierter Pool wird als Fallback geladen.`;
     examState.mode = 'practice';
     startFreshExam();
   } finally {
+    clearTimeout(timer);
     examState.aiLoading = false;
     renderView();
   }
@@ -2137,8 +2151,21 @@ function renderAssessment(container) {
   // Cloze input & umlaut buttons
   const clozeInput = container.querySelector('#exam-cloze-input');
   if (clozeInput && q) {
+    const syncClozeCount = () => {
+      const doneCount = examState.questions.filter((item) => {
+        const ans = examState.answers[item.id];
+        if (item.type === 'reorder') return Array.isArray(ans) && ans.length > 0;
+        if (item.type === 'cloze') return typeof ans === 'string' && ans.trim().length > 0;
+        return typeof ans === 'number' && ans >= 0;
+      }).length;
+      const gradeBtn = container.querySelector('#btn-exam-grade');
+      if (gradeBtn) gradeBtn.textContent = `✅ Prüfung auswerten (${doneCount}/${examState.questions.length})`;
+      const stepDot = container.querySelector(`.exam-step-dot[data-step="${examState.currentIndex}"]`);
+      if (stepDot) stepDot.classList.toggle('answered', Boolean(String(examState.answers[q.id] || '').trim()));
+    };
     clozeInput.addEventListener('input', (e) => {
       examState.answers[q.id] = e.target.value;
+      syncClozeCount();
     });
     container.querySelectorAll('.exam-umlaut-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2147,6 +2174,7 @@ function renderAssessment(container) {
         const end = clozeInput.selectionEnd ?? clozeInput.value.length;
         clozeInput.value = clozeInput.value.slice(0, start) + ch + clozeInput.value.slice(end);
         examState.answers[q.id] = clozeInput.value;
+        syncClozeCount();
         clozeInput.focus();
         clozeInput.setSelectionRange(start + ch.length, start + ch.length);
       });

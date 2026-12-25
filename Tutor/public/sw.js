@@ -1,5 +1,5 @@
 /* DeutschMeister AI — Service Worker (Offline App Shell + Network-Only Live API) */
-const CACHE_NAME = 'deutschmeister-shell-v5';
+const CACHE_NAME = 'deutschmeister-shell-v6';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
