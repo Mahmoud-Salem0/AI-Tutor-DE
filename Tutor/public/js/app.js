@@ -960,7 +960,11 @@ function ensureLiveSession() {
         pauseBtn.textContent = liveSession.paused ? '▶ Fortsetzen' : '⏸ Pause';
       }
       if (endBtn) endBtn.disabled = !liveSession.active;
-      if (interruptBtn) interruptBtn.disabled = state !== 'speaking';
+      if (interruptBtn) {
+        const canInterrupt = state === 'speaking' || state === 'thinking';
+        interruptBtn.disabled = !canInterrupt;
+        interruptBtn.classList.toggle('btn-interrupt-active', canInterrupt);
+      }
     },
     onAudioLevel: (_rms, dataArray) => {
       drawWaveform(document.getElementById('voice-waveform'), dataArray, liveSession.state);
@@ -977,8 +981,21 @@ function ensureLiveSession() {
     onInterimTranscript: (txt) => {
       const strip = document.getElementById('live-transcript-text');
       if (strip) {
-        strip.textContent = txt ? `„${txt}“` : 'Sprich einfach auf Deutsch — automatische Satzende-Erkennung aktiv.';
+        strip.textContent = txt ? `„${txt}“` : 'Sprich einfach auf Deutsch — Clara wartet geduldig auf deinen vollständigen Satz.';
       }
+    },
+    onAssistantInterrupted: ({ partialText }) => {
+      if (partialText) {
+        chatMessages.push({
+          role: 'assistant',
+          textDe: `${partialText} … (unterbrochen)`,
+          support: '',
+          introducedVocab: [],
+          corrections: []
+        });
+      }
+      streamingAssistantText = '';
+      updateChatDomOnly();
     },
     onBargeIn: (stopMs) => {
       streamingAssistantText = '';
@@ -1109,7 +1126,7 @@ function renderTutor(container) {
             <div class="voice-controls-row">
               <button type="button" id="btn-live-autospeak" class="btn btn-sm btn-outline">${autoSpeakEnabled ? '🔊 Audio: An' : '🔇 Audio: Aus'}</button>
               <button type="button" id="btn-live-pause" class="btn btn-sm btn-outline" disabled>⏸ Pause</button>
-              <button type="button" id="btn-live-interrupt" class="btn btn-sm btn-outline" disabled>✋ Unterbrechen</button>
+              <button type="button" id="btn-live-interrupt" class="btn btn-sm btn-outline" aria-label="Tutor sofort stoppen oder unterbrechen" disabled>✋ Stopp / Unterbrechen</button>
               <button type="button" id="btn-live-end" class="btn btn-sm btn-danger" disabled>⏹ Beenden</button>
             </div>
           </div>
@@ -1166,6 +1183,14 @@ function renderTutor(container) {
               </select>
             </div>
 
+            <div style="margin-top:12px;">
+              <label class="muted" for="tutor-response-timing" style="display:block; font-weight:600; margin-bottom:4px;">Antwort-Timing (Bedenkzeit)</label>
+              <select id="tutor-response-timing" style="width:100%;">
+                <option value="relaxed" ${appState.responseTiming === 'relaxed' ? 'selected' : ''}>Entspannt (5,2 s — viel Bedenkzeit)</option>
+                <option value="normal" ${!appState.responseTiming || appState.responseTiming === 'normal' ? 'selected' : ''}>Normal (4,2 s — empfohlen)</option>
+                <option value="fast" ${appState.responseTiming === 'fast' ? 'selected' : ''}>Schnell (2,0 s — zügig)</option>
+              </select>
+            </div>
             <div style="margin-top:12px;">
               <label class="muted" for="tutor-speed" style="display:flex; justify-content:space-between; font-weight:600; margin-bottom:4px;">
                 <span>Sprechtempo</span>
@@ -1250,6 +1275,7 @@ function renderTutor(container) {
       helpLang: appState.helpLang,
       correctionMode: appState.correctionMode,
       speechRate: appState.speechRate,
+      responseTiming: appState.responseTiming || 'normal',
       voiceName: selectedVoiceName,
       autoSpeak: autoSpeakEnabled,
       learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5),
@@ -1276,8 +1302,8 @@ function renderTutor(container) {
       }
     } else if (session.paused) {
       session.resume();
-    } else if (session.state === 'speaking') {
-      session.interruptAiSpeech();
+    } else if (session.state === 'speaking' || session.state === 'thinking') {
+      session.interruptAiSpeech(true);
     } else {
       session.pause();
     }
@@ -1289,7 +1315,7 @@ function renderTutor(container) {
   });
 
   container.querySelector('#btn-live-interrupt')?.addEventListener('click', () => {
-    session.interruptAiSpeech();
+    session.interruptAiSpeech(true);
   });
 
   const triggerEndReport = async () => {
@@ -1324,6 +1350,13 @@ function renderTutor(container) {
     appState.correctionMode = e.target.value;
     saveState();
     syncSessionConfig();
+  });
+  container.querySelector('#tutor-response-timing')?.addEventListener('change', (e) => {
+    appState.responseTiming = e.target.value;
+    saveState();
+    syncSessionConfig();
+    const labels = { relaxed: 'Entspannt (5,2 s)', normal: 'Normal (4,2 s)', fast: 'Schnell (2,0 s)' };
+    showToast(`⏱ Antwort-Timing: ${labels[appState.responseTiming] || 'Normal'}`);
   });
   container.querySelector('#tutor-speed')?.addEventListener('input', (e) => {
     appState.speechRate = Number(e.target.value);
