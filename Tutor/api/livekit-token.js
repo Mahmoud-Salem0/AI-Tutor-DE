@@ -76,6 +76,36 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
+  try {
+    const { checkRateLimit } = await import('../lib/tutor-core.js');
+    const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'client';
+    if (!checkRateLimit(ip)) {
+      return res.status(429).json({ error: 'Zu viele Anfragen. Bitte warte einen Moment.' });
+    }
+    const { authenticateRequest, userHasTabAccess } = await import('../lib/auth.js');
+    const { checkUserAiQuota, logSystemEvent } = await import('../lib/storage.js');
+    const auth = await authenticateRequest(req, process.env);
+    if (auth?.user?.id) {
+      if (!userHasTabAccess(auth.user, 'tutor')) {
+        await logSystemEvent({
+          actorUserId: auth.user.id,
+          action: 'tab_access_denied',
+          targetId: '/api/livekit-token',
+          metadata: { requiredTabs: ['tutor'], allowedTabs: auth.user.allowedTabs || [] }
+        });
+        return res.status(403).json({
+          code: 'TAB_ACCESS_DENIED',
+          error: 'Zugriff verweigert: Der Live-Tutor wurde vom Administrator für dein Konto deaktiviert.'
+        });
+      }
+      const quota = await checkUserAiQuota(auth.user.id);
+      if (!quota.allowed) {
+        return res.status(quota.status || 429).json({ mode: 'quota_exceeded', error: quota.error, usage: quota.usage });
+      }
+    }
+  } catch {
+    // Non-blocking fallback for unauthenticated requests
+  }
   const result = handleLiveKitTokenRequest(req.body || {}, process.env);
   return res.status(result.status).json(result.body);
 }
