@@ -56,7 +56,7 @@ export default async function handler(req, res) {
 
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const text = String(req.body?.text || '').trim().slice(0, 1200);
-  const voiceName = String(req.body?.voiceName || 'Kore').trim();
+  const voiceName = String(req.body?.voiceName || 'Aoede').trim();
 
   if (!text) {
     res.statusCode = 400;
@@ -82,14 +82,14 @@ export default async function handler(req, res) {
     contents: [
       {
         role: 'user',
-        parts: [{ text: `Lies den folgenden deutschen Text natürlich, warmherzig und deutlich wie eine sympathische deutsche Lehrkraft vor:\n\n${text}` }]
+        parts: [{ text: `Sprich den folgenden deutschen Satz natürlich, warmherzig und klar im Hochdeutsch einer sympathischen deutschen Lehrerin:\n${text}` }]
       }
     ],
     generationConfig: {
       responseModalities: ['AUDIO'],
       speechConfig: {
         voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: voiceName || 'Kore' }
+          prebuiltVoiceConfig: { voiceName: voiceName || 'Aoede' }
         }
       }
     }
@@ -97,17 +97,24 @@ export default async function handler(req, res) {
 
   const tryTtsModel = async (modelId) => {
     const url = `${modelsBase}${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
-    });
-    if (!resp.ok) return { ok: false, status: resp.status };
-    const data = await resp.json();
-    const part = data?.candidates?.[0]?.content?.parts?.find((p) => p?.inlineData?.data);
-    if (!part?.inlineData?.data) return { ok: false, status: 502 };
-    cachedTtsModel = modelId;
-    return { ok: true, mimeType: part.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000', base64: part.inlineData.data };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
+      if (!resp.ok) return { ok: false, status: resp.status };
+      const data = await resp.json();
+      const part = data?.candidates?.[0]?.content?.parts?.find((p) => p?.inlineData?.data);
+      if (!part?.inlineData?.data) return { ok: false, status: 502 };
+      cachedTtsModel = modelId;
+      return { ok: true, mimeType: part.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000', base64: part.inlineData.data };
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   try {
