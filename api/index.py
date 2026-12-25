@@ -11,4 +11,4 @@ def read_root():
 def read_item(item_id: int, q: str | None = None):
     return {"item_id": item_id, "q": q}
 
-handler = Mangum(app)
+app = Mangum(app)
