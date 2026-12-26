@@ -1,5 +1,5 @@
 /* DeutschMeister AI — Service Worker (Offline App Shell + Network-Only Live API) */
-const CACHE_NAME = 'deutschmeister-shell-v14';
+const CACHE_NAME = 'deutschmeister-shell-v15';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -16,7 +16,7 @@ const PRECACHE_ASSETS = [
   '/js/data/modules-data.js',
   '/js/data/scenarios-data.js',
   '/js/data/vocab-and-dictionary.js',
-  '/js/data/assessment-data.js'
+  '/js/data/assessment-data.js', '/js/data/exam-governance.js'
 ];
 
 self.addEventListener('install', (event) => {
