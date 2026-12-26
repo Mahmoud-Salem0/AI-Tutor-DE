@@ -14,15 +14,22 @@ jobs:
         working-directory: Tutor
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Syntax verification (all core JS modules)
         run: |
+          node --check server.js
+          node --check api/tutor.js
+          node --check api/tutor-stream.js
+          node --check api/tts.js
+          node --check api/realtime-session.js
+          node --check api/v2.js
           node --check lib/learning-engine.js
           node --check lib/adaptive-intelligence.js
           node --check lib/autonomous-improvement.js
