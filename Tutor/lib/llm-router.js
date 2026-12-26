@@ -251,10 +251,13 @@ export async function getProviderRegistry(env = process.env) {
     if (def.id === 'openrouter' && /^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(String(merged.model || '').trim())) {
         merged.model = 'openrouter/free';
     } 
+    const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
     const hasCredential =
       def.id === 'self_hosted'
         ? Boolean(String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim())
-        : Boolean(String(env[def.envKey] || '').trim());
+        : def.id === 'openai' && !allowOpenAi
+          ? false
+          : Boolean(String(env[def.envKey] || '').trim());
     const memT = getTelemetry(def.id);
     const dbT = persistedUsage?.[def.id] || null;
     const calls = Math.max(memT.calls, dbT?.calls || 0);
