@@ -41,20 +41,38 @@ export function checkRateLimit(ip = 'local') {
   return entry.count <= RATE_LIMIT_MAX;
 }
 
+const keyPoolCursors = new Map();
+
+export function parseApiKeyPool(raw) {
+  return String(raw || '')
+    .split(/[,\r\n]+/)
+    .map((k) => k.trim())
+    .filter((k, i, arr) => k && arr.indexOf(k) === i);
+}
+
+export function rotateKeyPool(pool, tag = 'default') {
+  if (!Array.isArray(pool) || pool.length <= 1) return Array.isArray(pool) ? pool : [];
+  const start = (keyPoolCursors.get(tag) || 0) % pool.length;
+  keyPoolCursors.set(tag, (start + 1) % pool.length);
+  return [...pool.slice(start), ...pool.slice(0, start)];
+}
+
 export function getBackendCapabilities(env = process.env) {
-  const hasGemini = Boolean(String(env.GEMINI_API_KEY || '').trim());
-  const hasGroq = Boolean(String(env.GROQ_API_KEY || '').trim());
-  const hasMistral = Boolean(String(env.MISTRAL_API_KEY || '').trim());
-  const hasOpenRouter = Boolean(String(env.OPENROUTER_API_KEY || '').trim());
-  const hasNvidia = Boolean(String(env.NVIDIA_API_KEY || '').trim());
-  const hasCohere = Boolean(String(env.COHERE_API_KEY || '').trim());
+  const hasGemini = parseApiKeyPool(env.GEMINI_API_KEY).length > 0;
+  const hasGroq = parseApiKeyPool(env.GROQ_API_KEY).length > 0;
+  const hasCerebras = parseApiKeyPool(env.CEREBRAS_API_KEY).length > 0;
+  const hasSambanova = parseApiKeyPool(env.SAMBANOVA_API_KEY).length > 0;
+  const hasMistral = parseApiKeyPool(env.MISTRAL_API_KEY).length > 0;
+  const hasOpenRouter = parseApiKeyPool(env.OPENROUTER_API_KEY).length > 0;
+  const hasNvidia = parseApiKeyPool(env.NVIDIA_API_KEY).length > 0;
+  const hasCohere = parseApiKeyPool(env.COHERE_API_KEY).length > 0;
   const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
-  const hasOpenAI = allowOpenAi && Boolean(String(env.OPENAI_API_KEY || '').trim());
+  const hasOpenAI = allowOpenAi && parseApiKeyPool(env.OPENAI_API_KEY).length > 0;
   const hasLiveKit = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
-  const anyAi = hasGemini || hasGroq || hasNvidia || hasOpenRouter || hasCohere || hasMistral || hasOpenAI;
+  const anyAi = hasGemini || hasGroq || hasCerebras || hasSambanova || hasNvidia || hasOpenRouter || hasCohere || hasMistral || hasOpenAI;
   const activeProvider = (
     env.AI_PROVIDER ||
-    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasNvidia ? 'nvidia' : hasOpenRouter ? 'openrouter' : hasCohere ? 'cohere' : hasMistral ? 'mistral' : hasOpenAI ? 'openai' : 'unconfigured')
+    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasCerebras ? 'cerebras' : hasSambanova ? 'sambanova' : hasNvidia ? 'nvidia' : hasOpenRouter ? 'openrouter' : hasCohere ? 'cohere' : hasMistral ? 'mistral' : hasOpenAI ? 'openai' : 'unconfigured')
   ).trim().toLowerCase();
 
   return {
@@ -63,6 +81,8 @@ export function getBackendCapabilities(env = process.env) {
     fallbackProvidersConfigured: [
       hasGemini ? 'gemini' : null,
       hasGroq ? 'groq' : null,
+      hasCerebras ? 'cerebras' : null,
+      hasSambanova ? 'sambanova' : null,
       hasNvidia ? 'nvidia' : null,
       hasOpenRouter ? 'openrouter' : null,
       hasCohere ? 'cohere' : null,
@@ -77,101 +97,85 @@ export function getBackendCapabilities(env = process.env) {
 
 export function buildOpenAiCompatFallbackChain(env = process.env) {
   const chain = [];
-  const groqKey = String(env.GROQ_API_KEY || '').trim();
-  const nvidiaKey = String(env.NVIDIA_API_KEY || '').trim();
-  const openRouterKey = String(env.OPENROUTER_API_KEY || '').trim();
-  const cohereKey = String(env.COHERE_API_KEY || '').trim();
-  const mistralKey = String(env.MISTRAL_API_KEY || '').trim();
-  const openaiKey = String(env.OPENAI_API_KEY || '').trim();
-
-  if (groqKey) {
-    const groqPrimary = String(env.GROQ_MODEL || 'openai/gpt-oss-120b').trim();
-    chain.push({
-      provider: 'groq',
-      model: groqPrimary,
-      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-      apiKey: groqKey,
-      extraHeaders: {}
-    });
-    if (groqPrimary !== 'llama-3.1-8b-instant') {
-      chain.push({
-        provider: 'groq',
-        model: 'llama-3.1-8b-instant',
-        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-        apiKey: groqKey,
-        extraHeaders: {}
-      });
+  const pushPool = (provider, models, endpoint, rawKeys, extraHeaders = {}) => {
+    const keys = rotateKeyPool(parseApiKeyPool(rawKeys), provider);
+    if (!keys.length) return;
+    const uniqueModels = models.filter((m, i, arr) => m && arr.indexOf(m) === i);
+    for (const model of uniqueModels) {
+      for (const apiKey of keys) {
+        chain.push({ provider, model, endpoint, apiKey, extraHeaders });
+      }
     }
-  }
-  if (nvidiaKey) {
-    const nvidiaModels = [
+  };
+
+  const groqPrimary = String(env.GROQ_MODEL || 'openai/gpt-oss-120b').trim();
+  pushPool(
+    'groq',
+    [groqPrimary, 'llama-3.1-8b-instant'],
+    'https://api.groq.com/openai/v1/chat/completions',
+    env.GROQ_API_KEY
+  );
+
+  pushPool(
+    'cerebras',
+    [String(env.CEREBRAS_MODEL || 'llama-3.3-70b').trim(), 'llama3.1-8b'],
+    'https://api.cerebras.ai/v1/chat/completions',
+    env.CEREBRAS_API_KEY
+  );
+
+  pushPool(
+    'sambanova',
+    [String(env.SAMBANOVA_MODEL || 'Meta-Llama-3.3-70B-Instruct').trim(), 'Meta-Llama-3.1-8B-Instruct'],
+    'https://api.sambanova.ai/v1/chat/completions',
+    env.SAMBANOVA_API_KEY
+  );
+
+  pushPool(
+    'nvidia',
+    [
       String(env.NVIDIA_MODEL || 'moonshotai/kimi-k3.1-pro').trim(),
       'nvidia/nemotron-3.5-super-vl-120b-a12b',
       'poolside/laguna-xs-2.1'
-    ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-    for (const model of nvidiaModels) {
-      chain.push({
-        provider: 'nvidia',
-        model,
-        endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
-        apiKey: nvidiaKey,
-        extraHeaders: {}
-      });
-    }
-  }
-  if (openRouterKey) {
-    const rawOrModel = String(env.OPENROUTER_MODEL || '').trim();
-    const orPrimary =
-      rawOrModel && !/^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(rawOrModel)
-        ? rawOrModel
-        : 'openrouter/free';
-    const orHeaders = { 'HTTP-Referer': 'https://ai-tutor-de.vercel.app', 'X-Title': 'DeutschMeister AI' };
-    const orModels = [orPrimary, 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'].filter(
-      (m, i, arr) => m && arr.indexOf(m) === i
-    );
-    for (const model of orModels) {
-      chain.push({
-        provider: 'openrouter',
-        model,
-        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-        apiKey: openRouterKey,
-        extraHeaders: orHeaders
-      });
-    }
-  }
-  if (cohereKey) {
-    const cohereModels = [
-      String(env.COHERE_MODEL || 'command-a-03-2025').trim(),
-      'command-r-08-2024'
-    ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-    for (const model of cohereModels) {
-      chain.push({
-        provider: 'cohere',
-        model,
-        endpoint: 'https://api.cohere.ai/compatibility/v1/chat/completions',
-        apiKey: cohereKey,
-        extraHeaders: {}
-      });
-    }
-  }
-  if (mistralKey) {
-    chain.push({
-      provider: 'mistral',
-      model: String(env.MISTRAL_MODEL || 'mistral-small-latest').trim(),
-      endpoint: 'https://api.mistral.ai/v1/chat/completions',
-      apiKey: mistralKey,
-      extraHeaders: {}
-    });
-  }
+    ],
+    'https://integrate.api.nvidia.com/v1/chat/completions',
+    env.NVIDIA_API_KEY
+  );
+
+  const rawOrModel = String(env.OPENROUTER_MODEL || '').trim();
+  const orPrimary =
+    rawOrModel && !/^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(rawOrModel)
+      ? rawOrModel
+      : 'openrouter/free';
+  pushPool(
+    'openrouter',
+    [orPrimary, 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'],
+    'https://openrouter.ai/api/v1/chat/completions',
+    env.OPENROUTER_API_KEY,
+    { 'HTTP-Referer': 'https://ai-tutor-de.vercel.app', 'X-Title': 'DeutschMeister AI' }
+  );
+
+  pushPool(
+    'cohere',
+    [String(env.COHERE_MODEL || 'command-a-03-2025').trim(), 'command-r-08-2024'],
+    'https://api.cohere.ai/compatibility/v1/chat/completions',
+    env.COHERE_API_KEY
+  );
+
+  pushPool(
+    'mistral',
+    [String(env.MISTRAL_MODEL || 'mistral-small-latest').trim()],
+    'https://api.mistral.ai/v1/chat/completions',
+    env.MISTRAL_API_KEY
+  );
+
   const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
-  if (allowOpenAi && openaiKey) {
-    chain.push({
-      provider: 'openai',
-      model: String(env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
-      endpoint: env.OPENAI_API_ENDPOINT || ['https://', 'api.openai.com', '/v1/chat/completions'].join(''),
-      apiKey: openaiKey,
-      extraHeaders: {}
-    });
+  if (allowOpenAi) {
+    pushPool(
+      'openai',
+      [String(env.OPENAI_MODEL || 'gpt-4o-mini').trim()],
+      env.OPENAI_API_ENDPOINT || ['https://', 'api.openai.com', '/v1/chat/completions'].join(''),
+      env.OPENAI_API_KEY
+    );
   }
   return chain;
 }
@@ -463,7 +467,7 @@ export async function handleTutorRequest(payload, env = process.env) {
   const systemInstruction = buildSystemInstruction({ mode, level, helpLang, scenario, correctionMode, learnerProfile });
 
   try {
-    const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+    const geminiKey = rotateKeyPool(parseApiKeyPool(env.GEMINI_API_KEY), 'gemini')[0] || '';
     const fallbackChain = buildOpenAiCompatFallbackChain(env);
 
     const trimmedHistory = [...history];
@@ -642,7 +646,7 @@ export async function streamTutorSse(payload, res, env = process.env) {
     compactHistory.pop();
   }
 
-  const geminiKey = String(env.GEMINI_API_KEY || '').trim();
+  const geminiKey = rotateKeyPool(parseApiKeyPool(env.GEMINI_API_KEY), 'gemini')[0] || '';
   if (caps.activeProvider === 'gemini' && geminiKey) {
     const modelsBase = env.GEMINI_API_BASE || ['https://', 'generativelanguage.googleapis.com', '/v1beta/models/'].join('');
     const contents = compactHistory.map((m) => ({
