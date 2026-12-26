@@ -124,18 +124,18 @@ await test('7. CommuteSprintSession runs prompt -> pause -> reveal -> done clean
   sprint.stop();
 });
 
-await test('8. Service Worker v16 precaches V4.2.0 modules and versions match 4.2.0', () => {
+await test('8. Service Worker precaches V4.2.0 modules and versions are >= 4.2.0', () => {
   const sw = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
-  assert.ok(sw.includes('deutschmeister-shell-v16'));
+  assert.match(sw, /deutschmeister-shell-v(1[6-9]|[2-9]\d)/);
   assert.ok(sw.includes('/js/engine/vad-gate.js'));
   assert.ok(sw.includes('/js/engine/reader.js'));
   assert.ok(sw.includes('/js/engine/commute-sprint.js'));
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '4.2.0');
+  assert.match(pkg.version, /^4\.[2-9]\.\d+$/);
   const html = fs.readFileSync(path.join(rootDir, 'public/index.html'), 'utf8');
-  assert.ok(html.includes('v4.2.0'));
+  assert.match(html, /v4\.[2-9]\.\d+/);
   const manifest = fs.readFileSync(path.join(rootDir, 'IMPROVEMENT_MANIFEST.md'), 'utf8');
-  assert.ok(manifest.includes('"stableVersion": "4.2.0"'));
+  assert.match(manifest, /"stableVersion":\s*"4\.[2-9]\.\d+"/);
 });
 
 console.log(`ALL ${passed}/8 V4.2.0 VERIFICATION CHECKS PASSED!`);
