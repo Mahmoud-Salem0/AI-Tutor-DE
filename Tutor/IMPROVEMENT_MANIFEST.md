@@ -4,11 +4,11 @@
 
 ## Current Release Metadata
 - **Application:** DeutschMeister AI (AI Deutsch Tutor)
-- **Current Stable Version:** `3.2.0`
+- **Current Stable Version:** `4.1.0`
 - **Authoritative Code Repository:** `https://github.com/Mahmoud-Salem0/AI-Tutor-DE` (`main`, subdirectory `Tutor/`)
 - **Live Production URL:** `https://ai-tutor-de.vercel.app`
 - **Google Drive Knowledge & Recovery Package:** `DeutschMeister_AI_v3.1.0_Complete_Project_Documentation_Updated_2026-12-25.docx` (`https://drive.google.com/file/d/10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c/view?usp=drivesdk`)
-- **Service Worker Cache:** `deutschmeister-shell-v11`
+- **Service Worker Cache:** `deutschmeister-shell-v15`
 
 ## Autonomy Levels Policy
 - **Level 1 — Observe:** Collect and analyze runtime telemetry; detect recurring patterns; generate evidence-backed improvement proposals only.
@@ -32,7 +32,7 @@
 ```json
 {
   "manifestVersion": 1,
-  "stableVersion": "3.2.0",
+  "stableVersion": "4.1.0",
   "lastUpdatedAt": "2026-12-25T19:45:00.000Z",
   "driveRecoveryFileId": "10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c",
   "approved": [
