@@ -210,7 +210,7 @@ export const DEFAULT_PROVIDERS = [
     name: 'NVIDIA NIM (Free API)',
     region: 'US / Global',
     model: 'moonshotai/kimi-k3.1-pro',
-    fallbackModels: ['nvidia/nemotron-3.5-super-vl-120b-a12b', 'poolside/laguna-xs-2.1'],
+    fallbackModels: ['thinkingmachines/inkling-2-mini', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'poolside/laguna-xs-2.1'],
     envKey: 'NVIDIA_API_KEY',
     apiStyle: 'openai',
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
@@ -221,6 +221,21 @@ export const DEFAULT_PROVIDERS = [
     estCostPer1kUsd: 0,
     commercialUse: 'NVIDIA Build Free Tier ($0)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'zai',
+    name: 'Z.AI (GLM-4.5-Flash Free)',
+    region: 'Global',
+    model: 'glm-4.5-flash',
+    fallbackModels: ['glm-4.7-flash'],
+    envKey: 'ZAI_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.z.ai/api/paas/v4/chat/completions',
+    enabled: true,
+    priority: 88,
+    germanQualityScore: 88,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0
   },
   {
     id: 'cohere',
@@ -238,6 +253,21 @@ export const DEFAULT_PROVIDERS = [
     estCostPer1kUsd: 0,
     commercialUse: 'Cohere Free Trial API ($0)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'puter',
+    name: 'Puter AI (OpenAI-Compatible Gateway)',
+    region: 'Global',
+    model: 'gpt-5.4-nano',
+    fallbackModels: ['gpt-4o-mini'],
+    envKey: 'PUTER_AUTH_TOKEN',
+    apiStyle: 'openai',
+    endpoint: 'https://api.puter.com/puterai/openai/v1/chat/completions',
+    enabled: true,
+    priority: 86,
+    germanQualityScore: 88,
+    contextWindow: 128000,
+    estCostPer1kUsd: 0
   },
   {
     id: 'together',
