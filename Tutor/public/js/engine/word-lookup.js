@@ -117,6 +117,40 @@ function findLocalEntry(word, sentence) {
   };
 }
 
+export function lookupGermanWordLocal(word, sentence = '') {
+  const clean = cleanSelectedWord(word);
+  if (!clean) return null;
+  const local = findLocalEntry(clean, sentence);
+  if (local) return local;
+  const cache = loadCache();
+  const cached = cache[clean.toLowerCase()];
+  return cached?.data || null;
+}
+
+export async function fetchGermanWordDetails(word, sentence = '', level = 'B1') {
+  const clean = cleanSelectedWord(word);
+  if (!clean) return null;
+  const local = lookupGermanWordLocal(clean, sentence);
+  if (local) return local;
+  if (typeof fetch !== 'function') return null;
+  try {
+    const resp = await fetch('/api/word-lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ word: clean, sentence: String(sentence || '').slice(0, 300), level })
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data && (data.meaningEn || data.meaningAr || data.word)) {
+      saveCacheEntry(clean.toLowerCase(), data);
+      return data;
+    }
+  } catch {
+    // Offline or unauthenticated
+  }
+  return null;
+}
+
 function isInteractiveOrExcludedTarget(target) {
   if (!target || !(target instanceof Element)) return true;
   if (target.closest('#word-lookup-popup')) return true;
