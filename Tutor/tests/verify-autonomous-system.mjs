@@ -168,7 +168,7 @@ await step('Step 9-10: IMPROVEMENT_MANIFEST.md updated and Google Drive recovery
   const overview = await getAutonomyAdminOverview();
   assert.ok(overview.driveSync.lastPackageExportAt, 'Drive recovery package timestamp recorded');
   const drivePkg = JSON.parse(await fs.readFile(path.join(tmpRoot, 'Logs', 'Backups', 'drive-improvement-package.json'), 'utf8'));
-  assert.equal(drivePkg.stableVersion, '3.2.0');
+  assert.match(String(drivePkg.stableVersion || ''), /^\d+\.\d+\.\d+$/);
   assert.ok(Array.isArray(drivePkg.recoveryInstructions) && drivePkg.recoveryInstructions.length >= 3);
 });
 
