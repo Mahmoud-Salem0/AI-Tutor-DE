@@ -46,13 +46,15 @@ export function getBackendCapabilities(env = process.env) {
   const hasGroq = Boolean(String(env.GROQ_API_KEY || '').trim());
   const hasMistral = Boolean(String(env.MISTRAL_API_KEY || '').trim());
   const hasOpenRouter = Boolean(String(env.OPENROUTER_API_KEY || '').trim());
+  const hasNvidia = Boolean(String(env.NVIDIA_API_KEY || '').trim());
+  const hasCohere = Boolean(String(env.COHERE_API_KEY || '').trim());
   const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
   const hasOpenAI = allowOpenAi && Boolean(String(env.OPENAI_API_KEY || '').trim());
   const hasLiveKit = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
-  const anyAi = hasGemini || hasGroq || hasMistral || hasOpenRouter || hasOpenAI;
+  const anyAi = hasGemini || hasGroq || hasNvidia || hasOpenRouter || hasCohere || hasMistral || hasOpenAI;
   const activeProvider = (
     env.AI_PROVIDER ||
-    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasMistral ? 'mistral' : hasOpenRouter ? 'openrouter' : hasOpenAI ? 'openai' : 'unconfigured')
+    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasNvidia ? 'nvidia' : hasOpenRouter ? 'openrouter' : hasCohere ? 'cohere' : hasMistral ? 'mistral' : hasOpenAI ? 'openai' : 'unconfigured')
   ).trim().toLowerCase();
 
   return {
@@ -61,8 +63,10 @@ export function getBackendCapabilities(env = process.env) {
     fallbackProvidersConfigured: [
       hasGemini ? 'gemini' : null,
       hasGroq ? 'groq' : null,
-      hasMistral ? 'mistral' : null,
+      hasNvidia ? 'nvidia' : null,
       hasOpenRouter ? 'openrouter' : null,
+      hasCohere ? 'cohere' : null,
+      hasMistral ? 'mistral' : null,
       hasOpenAI ? 'openai' : null
     ].filter(Boolean),
     liveKitWebRtcConfigured: hasLiveKit,
@@ -74,7 +78,9 @@ export function getBackendCapabilities(env = process.env) {
 export function buildOpenAiCompatFallbackChain(env = process.env) {
   const chain = [];
   const groqKey = String(env.GROQ_API_KEY || '').trim();
+  const nvidiaKey = String(env.NVIDIA_API_KEY || '').trim();
   const openRouterKey = String(env.OPENROUTER_API_KEY || '').trim();
+  const cohereKey = String(env.COHERE_API_KEY || '').trim();
   const mistralKey = String(env.MISTRAL_API_KEY || '').trim();
   const openaiKey = String(env.OPENAI_API_KEY || '').trim();
 
@@ -97,6 +103,22 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
       });
     }
   }
+  if (nvidiaKey) {
+    const nvidiaModels = [
+      String(env.NVIDIA_MODEL || 'moonshotai/kimi-k3.1-pro').trim(),
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'poolside/laguna-xs-2.1'
+    ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+    for (const model of nvidiaModels) {
+      chain.push({
+        provider: 'nvidia',
+        model,
+        endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+        apiKey: nvidiaKey,
+        extraHeaders: {}
+      });
+    }
+  }
   if (openRouterKey) {
     const rawOrModel = String(env.OPENROUTER_MODEL || '').trim();
     const orPrimary =
@@ -114,6 +136,21 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         apiKey: openRouterKey,
         extraHeaders: orHeaders
+      });
+    }
+  }
+  if (cohereKey) {
+    const cohereModels = [
+      String(env.COHERE_MODEL || 'command-a-03-2025').trim(),
+      'command-r-08-2024'
+    ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+    for (const model of cohereModels) {
+      chain.push({
+        provider: 'cohere',
+        model,
+        endpoint: 'https://api.cohere.ai/compatibility/v1/chat/completions',
+        apiKey: cohereKey,
+        extraHeaders: {}
       });
     }
   }
