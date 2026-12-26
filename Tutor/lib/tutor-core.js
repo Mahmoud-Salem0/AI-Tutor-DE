@@ -43,19 +43,98 @@ export function checkRateLimit(ip = 'local') {
 
 export function getBackendCapabilities(env = process.env) {
   const hasGemini = Boolean(String(env.GEMINI_API_KEY || '').trim());
+  const hasGroq = Boolean(String(env.GROQ_API_KEY || '').trim());
+  const hasMistral = Boolean(String(env.MISTRAL_API_KEY || '').trim());
+  const hasOpenRouter = Boolean(String(env.OPENROUTER_API_KEY || '').trim());
   const hasOpenAI = Boolean(String(env.OPENAI_API_KEY || '').trim());
   const hasLiveKit = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
+  const anyAi = hasGemini || hasGroq || hasMistral || hasOpenRouter || hasOpenAI;
   const activeProvider = (
-    env.AI_PROVIDER || (hasGemini ? 'gemini' : hasOpenAI ? 'openai' : 'unconfigured')
+    env.AI_PROVIDER ||
+    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasMistral ? 'mistral' : hasOpenRouter ? 'openrouter' : hasOpenAI ? 'openai' : 'unconfigured')
   ).trim().toLowerCase();
 
   return {
-    liveAiConfigured: hasGemini || hasOpenAI,
+    liveAiConfigured: anyAi,
     activeProvider,
+    fallbackProvidersConfigured: [
+      hasGemini ? 'gemini' : null,
+      hasGroq ? 'groq' : null,
+      hasMistral ? 'mistral' : null,
+      hasOpenRouter ? 'openrouter' : null,
+      hasOpenAI ? 'openai' : null
+    ].filter(Boolean),
     liveKitWebRtcConfigured: hasLiveKit,
     openaiRealtimeWebRtcConfigured: hasOpenAI,
-    streamingAvailable: hasGemini || hasOpenAI
+    streamingAvailable: anyAi
   };
+}
+
+export function buildOpenAiCompatFallbackChain(env = process.env) {
+  const chain = [];
+  const groqKey = String(env.GROQ_API_KEY || '').trim();
+  const openRouterKey = String(env.OPENROUTER_API_KEY || '').trim();
+  const mistralKey = String(env.MISTRAL_API_KEY || '').trim();
+  const openaiKey = String(env.OPENAI_API_KEY || '').trim();
+
+  if (groqKey) {
+    const groqPrimary = String(env.GROQ_MODEL || 'openai/gpt-oss-120b').trim();
+    chain.push({
+      provider: 'groq',
+      model: groqPrimary,
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      apiKey: groqKey,
+      extraHeaders: {}
+    });
+    if (groqPrimary !== 'llama-3.1-8b-instant') {
+      chain.push({
+        provider: 'groq',
+        model: 'llama-3.1-8b-instant',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey: groqKey,
+        extraHeaders: {}
+      });
+    }
+  }
+  if (openRouterKey) {
+    const orPrimary = String(env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free').trim();
+    const orHeaders = { 'HTTP-Referer': 'https://ai-tutor-de.vercel.app', 'X-Title': 'DeutschMeister AI' };
+    chain.push({
+      provider: 'openrouter',
+      model: orPrimary,
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey: openRouterKey,
+      extraHeaders: orHeaders
+    });
+    if (orPrimary !== 'openrouter/free') {
+      chain.push({
+        provider: 'openrouter',
+        model: 'openrouter/free',
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        apiKey: openRouterKey,
+        extraHeaders: orHeaders
+      });
+    }
+  }
+  if (mistralKey) {
+    chain.push({
+      provider: 'mistral',
+      model: String(env.MISTRAL_MODEL || 'mistral-small-latest').trim(),
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      apiKey: mistralKey,
+      extraHeaders: {}
+    });
+  }
+  if (openaiKey) {
+    chain.push({
+      provider: 'openai',
+      model: String(env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+      endpoint: env.OPENAI_API_ENDPOINT || ['https://', 'api.openai.com', '/v1/chat/completions'].join(''),
+      apiKey: openaiKey,
+      extraHeaders: {}
+    });
+  }
+  return chain;
 }
 
 export function buildSystemInstruction({
@@ -323,7 +402,10 @@ export async function handleTutorRequest(payload, env = process.env) {
   const correctionMode = payload?.correctionMode || 'immediate';
   const learnerProfile = payload?.learnerProfile || null;
   const userMessage = String(payload?.message || '').trim().slice(0, 2500);
-  const history = Array.isArray(payload?.history) ? payload.history.slice(-12) : [];
+  const isVoiceOrChat = mode === 'chat' || mode === 'voice' || mode === 'voice-stream';
+  const maxHistItems = isVoiceOrChat ? 8 : 10;
+  const maxHistChars = isVoiceOrChat ? 600 : 1200;
+  const history = Array.isArray(payload?.history) ? payload.history.slice(-maxHistItems) : [];
 
   if (!userMessage) {
     return { status: 400, body: { error: 'Bitte gib oder sprich eine Nachricht ein.' } };
@@ -334,7 +416,7 @@ export async function handleTutorRequest(payload, env = process.env) {
       body: {
         mode: 'unconfigured',
         configured: false,
-        error: 'Kein serverseitiger KI-Schlüssel konfiguriert. Setze GEMINI_API_KEY oder OPENAI_API_KEY in den Server-Umgebungsvariablen, um echte KI-Gespräche zu aktivieren.'
+        error: 'Kein serverseitiger KI-Schlüssel konfiguriert. Setze GEMINI_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY oder OPENAI_API_KEY in den Server-Umgebungsvariablen.'
       }
     };
   }
@@ -343,7 +425,7 @@ export async function handleTutorRequest(payload, env = process.env) {
 
   try {
     const geminiKey = String(env.GEMINI_API_KEY || '').trim();
-    const openaiKey = String(env.OPENAI_API_KEY || '').trim();
+    const fallbackChain = buildOpenAiCompatFallbackChain(env);
 
     const trimmedHistory = [...history];
     while (
@@ -354,11 +436,12 @@ export async function handleTutorRequest(payload, env = process.env) {
       trimmedHistory.pop();
     }
 
+    let lastErrorDetail = '';
     if (caps.activeProvider === 'gemini' && geminiKey) {
       const modelsBase = env.GEMINI_API_BASE || ['https://', 'generativelanguage.googleapis.com', '/v1beta/models/'].join('');
       const contents = trimmedHistory.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.text || '').slice(0, 1200) }]
+        parts: [{ text: String(m.text || '').slice(0, maxHistChars) }]
       }));
       contents.push({ role: 'user', parts: [{ text: userMessage }] });
 
@@ -371,47 +454,72 @@ export async function handleTutorRequest(payload, env = process.env) {
           contents,
           generationConfig: {
             temperature: mode === 'translate' || mode === 'word-lookup' ? 0.2 : 0.7,
-            maxOutputTokens: 4096,
+            maxOutputTokens: isVoiceOrChat ? 900 : 4096,
             responseMimeType: 'application/json'
           }
         }
       });
 
-      if (!attempt.ok) {
-        const cleanDetail = attempt.detail ? ` — ${attempt.detail.slice(0, 160)}` : '';
-        return {
-          status: 502,
-          body: { mode: 'error', configured: true, error: `Gemini API Fehler (${attempt.status})${cleanDetail}` }
-        };
+      if (attempt.ok) {
+        const rawText = attempt.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const parsed = parseJsonSafely(rawText, mode);
+        return { status: 200, body: { mode: 'live-ai', provider: 'gemini', model: attempt.modelId, configured: true, data: parsed } };
       }
-
-      const rawText = attempt.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const parsed = parseJsonSafely(rawText, mode);
-      return { status: 200, body: { mode: 'live-ai', provider: 'gemini', model: attempt.modelId, configured: true, data: parsed } };
+      lastErrorDetail = `Gemini API Fehler (${attempt.status})${attempt.detail ? ` — ${attempt.detail.slice(0, 120)}` : ''}`;
     }
 
-    if (openaiKey) {
-      const model = env.OPENAI_MODEL || 'gpt-4o-mini';
-      const endpoint = env.OPENAI_API_ENDPOINT || ['https://', 'api.openai.com', '/v1/chat/completions'].join('');
+    if (fallbackChain.length > 0) {
       const messages = [
         { role: 'system', content: systemInstruction },
-        ...trimmedHistory.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '').slice(0, 1200) })),
+        ...trimmedHistory.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '').slice(0, maxHistChars) })),
         { role: 'user', content: userMessage }
       ];
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify({ model, temperature: mode === 'translate' || mode === 'word-lookup' ? 0.2 : 0.7, response_format: { type: 'json_object' }, messages })
-      });
-      if (!resp.ok) {
-        return { status: 502, body: { mode: 'error', configured: true, error: `OpenAI API Fehler (${resp.status}). Bitte überprüfe API-Schlüssel und Kontingent.` } };
+      for (const target of fallbackChain) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 14_000);
+        try {
+          const reqBody = {
+            model: target.model,
+            temperature: mode === 'translate' || mode === 'word-lookup' ? 0.2 : 0.7,
+            max_tokens: isVoiceOrChat ? 600 : 2048,
+            messages
+          };
+          if (target.provider === 'openai' || target.provider === 'mistral') {
+            reqBody.response_format = { type: 'json_object' };
+          }
+          const resp = await fetch(target.endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${target.apiKey}`,
+              ...target.extraHeaders
+            },
+            signal: ctrl.signal,
+            body: JSON.stringify(reqBody)
+          });
+          clearTimeout(timer);
+          if (!resp.ok) {
+            lastErrorDetail = `${target.provider}/${target.model} HTTP ${resp.status}`;
+            continue;
+          }
+          const data = await resp.json();
+          const rawText = data?.choices?.[0]?.message?.content || '';
+          if (!rawText.trim()) continue;
+          const parsed = parseJsonSafely(rawText, mode);
+          return {
+            status: 200,
+            body: { mode: 'live-ai', provider: target.provider, model: target.model, configured: true, fallbackUsed: Boolean(geminiKey), data: parsed }
+          };
+        } catch (err) {
+          clearTimeout(timer);
+          lastErrorDetail = `${target.provider}/${target.model}: ${err?.message || 'Timeout'}`;
+        }
       }
-      const data = await resp.json();
-      const rawText = data?.choices?.[0]?.message?.content || '{}';
-      const parsed = parseJsonSafely(rawText, mode);
-      return { status: 200, body: { mode: 'live-ai', provider: 'openai', model, configured: true, data: parsed } };
     }
 
+    if (lastErrorDetail) {
+      return { status: 502, body: { mode: 'error', configured: true, error: lastErrorDetail } };
+    }
     return { status: 200, body: { mode: 'unconfigured', configured: false } };
   } catch (err) {
     return { status: 502, body: { mode: 'error', configured: true, error: `Netzwerk- oder Parser-Fehler bei der KI-Antwort: ${err.message}` } };
@@ -477,31 +585,32 @@ export async function streamTutorSse(payload, res, env = process.env) {
     return;
   }
 
+  const systemInstruction = buildSystemInstruction({
+    mode: 'voice-stream',
+    level: payload?.level || 'B1',
+    helpLang: payload?.helpLang || 'de',
+    scenario: payload?.scenario || '',
+    correctionMode: payload?.correctionMode || 'immediate',
+    learnerProfile: payload?.learnerProfile || null
+  });
+
+  const compactHistory = Array.isArray(payload?.history) ? payload.history.slice(-6) : [];
+  while (
+    compactHistory.length > 0 &&
+    compactHistory[compactHistory.length - 1]?.role !== 'assistant' &&
+    String(compactHistory[compactHistory.length - 1]?.text || '').trim() === userMessage.trim()
+  ) {
+    compactHistory.pop();
+  }
+
   const geminiKey = String(env.GEMINI_API_KEY || '').trim();
   if (caps.activeProvider === 'gemini' && geminiKey) {
     const modelsBase = env.GEMINI_API_BASE || ['https://', 'generativelanguage.googleapis.com', '/v1beta/models/'].join('');
-    const systemInstruction = buildSystemInstruction({
-      mode: 'voice-stream',
-      level: payload?.level || 'B1',
-      helpLang: payload?.helpLang || 'de',
-      scenario: payload?.scenario || '',
-      correctionMode: payload?.correctionMode || 'immediate',
-      learnerProfile: payload?.learnerProfile || null
-    });
-
-    const history = Array.isArray(payload?.history) ? payload.history.slice(-10) : [];
-    while (
-      history.length > 0 &&
-      history[history.length - 1]?.role !== 'assistant' &&
-      String(history[history.length - 1]?.text || '').trim() === userMessage.trim()
-    ) {
-      history.pop();
-    }
-    const contents = history.map((m) => ({
+    const contents = compactHistory.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(m.text || '').slice(0, 1200) }]
+      parts: [{ text: String(m.text || '').slice(0, 450) }]
     }));
-    contents.push({ role: 'user', parts: [{ text: userMessage }] });
+    contents.push({ role: 'user', parts: [{ text: userMessage.slice(0, 1200) }] });
 
     const candidates = getGeminiCandidateModels(env.GEMINI_MODEL || '');
     const requestBody = {
@@ -669,7 +778,152 @@ export async function streamTutorSse(payload, res, env = process.env) {
     }
   }
 
-  // Fallback for OpenAI or if streaming upstream failed
+  // Edge-safe OpenAI-compatible SSE streaming failover (Groq -> OpenRouter :free -> Mistral -> OpenAI)
+  const compatChain = buildOpenAiCompatFallbackChain(env);
+  if (compatChain.length > 0) {
+    const compatMessages = [
+      { role: 'system', content: systemInstruction },
+      ...compactHistory.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.text || '').slice(0, 450)
+      })),
+      { role: 'user', content: userMessage.slice(0, 1200) }
+    ];
+
+    for (const target of compatChain) {
+      const connectCtrl = new AbortController();
+      const connectTimer = setTimeout(() => connectCtrl.abort(), 9000);
+      let upstreamResp = null;
+      try {
+        const resp = await fetch(target.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${target.apiKey}`,
+            ...target.extraHeaders
+          },
+          signal: connectCtrl.signal,
+          body: JSON.stringify({
+            model: target.model,
+            temperature: 0.7,
+            max_tokens: 420,
+            stream: true,
+            messages: compatMessages
+          })
+        });
+        clearTimeout(connectTimer);
+        if (resp.ok && resp.body) {
+          upstreamResp = resp;
+        }
+      } catch {
+        clearTimeout(connectTimer);
+      }
+
+      if (!upstreamResp || !upstreamResp.body) continue;
+
+      try {
+        const reader = upstreamResp.body.getReader();
+        const decoder = new TextDecoder();
+        let sseLineBuf = '';
+        let spokenAccum = '';
+        let sentenceBuf = '';
+        let metaBuf = '';
+        let inMeta = false;
+        let sentenceIdx = 0;
+        let firstSentenceMs = 0;
+
+        const flushSpokenText = (delta) => {
+          if (!delta) return;
+          if (inMeta) {
+            metaBuf += delta;
+            return;
+          }
+          const combined = sentenceBuf + delta;
+          const metaPos = combined.indexOf('---META---');
+          if (metaPos !== -1) {
+            const beforeMeta = combined.slice(0, metaPos);
+            metaBuf = combined.slice(metaPos + '---META---'.length);
+            inMeta = true;
+            sentenceBuf = '';
+            const trimmedTail = beforeMeta.trim();
+            if (trimmedTail) {
+              spokenAccum = `${spokenAccum} ${trimmedTail}`.trim();
+              if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+              sendEvent('sentence', { index: sentenceIdx++, textDe: trimmedTail, serverTtfsMs: firstSentenceMs });
+            }
+            return;
+          }
+
+          let safeChunk = combined;
+          let holdTail = '';
+          const dashIdx = combined.lastIndexOf('---');
+          if (dashIdx !== -1 && combined.length - dashIdx < 12) {
+            safeChunk = combined.slice(0, dashIdx);
+            holdTail = combined.slice(dashIdx);
+          }
+
+          const { sentences, remaining } = extractReadySentences(safeChunk);
+          for (const s of sentences) {
+            spokenAccum = `${spokenAccum} ${s}`.trim();
+            if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+            sendEvent('sentence', { index: sentenceIdx++, textDe: s, serverTtfsMs: firstSentenceMs });
+          }
+          sentenceBuf = remaining + holdTail;
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseLineBuf += decoder.decode(value, { stream: true });
+          const lines = sseLineBuf.split('\n');
+          sseLineBuf = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const rawJson = line.slice(5).trim();
+            if (!rawJson || rawJson === '[DONE]') continue;
+            try {
+              const parsedChunk = JSON.parse(rawJson);
+              const deltaText = parsedChunk?.choices?.[0]?.delta?.content || '';
+              if (deltaText) flushSpokenText(deltaText);
+            } catch {
+              // Ignore partial SSE JSON
+            }
+          }
+        }
+
+        const finalTail = sentenceBuf.trim();
+        if (!inMeta && finalTail) {
+          spokenAccum = `${spokenAccum} ${finalTail}`.trim();
+          if (!firstSentenceMs) firstSentenceMs = Date.now() - t0;
+          sendEvent('sentence', { index: sentenceIdx++, textDe: finalTail, serverTtfsMs: firstSentenceMs });
+        }
+
+        if (spokenAccum) {
+          let metaObj = {};
+          if (metaBuf.trim()) {
+            metaObj = parseJsonSafely(metaBuf.trim(), 'chat');
+          }
+          sendEvent('complete', {
+            provider: target.provider,
+            model: target.model,
+            fallbackUsed: Boolean(geminiKey),
+            replyDe: spokenAccum,
+            replySupport: metaObj.replySupport || '',
+            introducedVocab: Array.isArray(metaObj.introducedVocab) ? metaObj.introducedVocab : [],
+            corrections: Array.isArray(metaObj.corrections) ? metaObj.corrections : [],
+            serverTtfsMs: firstSentenceMs || (Date.now() - t0),
+            serverTotalMs: Date.now() - t0
+          });
+          res.end();
+          return;
+        }
+      } catch {
+        // Try next provider in fallback chain
+      }
+    }
+  }
+
+  // Fallback for non-streaming or if streaming upstream failed
   const result = await handleTutorRequest(payload, env);
   if (result.status !== 200 || result.body.mode !== 'live-ai') {
     sendEvent('error', {
