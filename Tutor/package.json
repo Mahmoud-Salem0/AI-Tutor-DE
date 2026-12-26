@@ -1,6 +1,6 @@
 {
   "name": "deutschmeister-ai-tutor",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Interactive AI Deutsch Tutor (A1-C2) with German-first pedagogy, Arabic & English support, voice tutor, 10 interactive modules, SM-2 SRS, CEFR assessment, and Google Sites embedding.",
   "type": "module",
   "scripts": {
