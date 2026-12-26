@@ -36,6 +36,8 @@ import {
   reviewSrsCard,
   getAllVocabCards,
   addCustomVocabCard,
+  setWordStatus,
+  getWordStatusCounts,
   getPersonalizedRecommendations
 } from './engine/state.js';
 import {
@@ -67,6 +69,14 @@ import {
   renderAdminDashboard
 } from './engine/v2-client.js';
 import { initWordLookup, closeWordLookupPopup } from './engine/word-lookup.js';
+import {
+  READER_PASSAGES,
+  WORD_STATUS_META,
+  tokenizeGermanText,
+  nextWordStatus,
+  computePassageStats
+} from './engine/reader.js';
+import { CommuteSprintSession } from './engine/commute-sprint.js';
 
 let appState = loadState();
 let backendCaps = {
@@ -91,6 +101,13 @@ let srsFlipped = false;
 let srsLevelFilter = 'ALL';
 let myUsageQuota = null;
 let selectedExamBody = 'goethe';
+let modulesSubView = 'modules'; // 'modules' | 'reader'
+let selectedReaderPassageId = 'reader_b1_homeoffice';
+let customReaderText = '';
+let selectedReaderWord = null; // { text, key }
+let sprintPauseMs = 4000;
+let commuteSprint = null;
+let sprintSnapshot = null;
 let examState = {
   mode: 'placement',
   targetLevel: 'ALL',
@@ -1585,10 +1602,167 @@ function renderTranslationResultHtml(r) {
 /* ==========================================================================
    4. ALL 10 DEDICATED LEARNING MODULES VIEW
    ========================================================================== */
+function renderInteractiveReader(container) {
+  const passage = READER_PASSAGES.find((p) => p.id === selectedReaderPassageId) || READER_PASSAGES[0];
+  const isCustom = selectedReaderPassageId === 'custom';
+  const activeText = isCustom
+    ? customReaderText.trim() || 'Füge oben einen beliebigen deutschen Text ein (z. B. einen Artikel, eine E-Mail oder einen Prüfungstext) und klicke auf „Text laden“.'
+    : passage.textDe;
+  const tokens = tokenizeGermanText(activeText);
+  const wordStatusMap = appState.wordStatus || {};
+  const stats = computePassageStats(activeText, wordStatusMap);
+  const globalCounts = getWordStatusCounts();
+  const activeWordStatus = selectedReaderWord ? wordStatusMap[selectedReaderWord.key] || 'new' : null;
+
+  container.innerHTML = `
+    <div class="subview-switcher" role="tablist" aria-label="Lernmodule oder Lesemodus">
+      <button type="button" class="btn btn-sm btn-outline" id="btn-sub-modules">📚 10 Lernmodule</button>
+      <button type="button" class="btn btn-sm btn-primary" id="btn-sub-reader" aria-selected="true">📖 Interaktiver Lesemodus (LingQ-Stil)</button>
+    </div>
+
+    <section class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">📖 Interaktiver Deutsch-Lesemodus (A1–C2)</h2>
+          <div class="muted">Klicke auf jedes Wort, um Status (Neu → Lerne ich → Bekannt) zu wechseln, es anzuhören oder in FSRS zu speichern.</div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <span class="badge reader-badge-new">Neu: ${stats.newCount}</span>
+          <span class="badge reader-badge-learning">Lerne ich: ${stats.learningCount}</span>
+          <span class="badge reader-badge-known">Bekannt: ${stats.knownCount} (${stats.knownPct}%)</span>
+        </div>
+      </div>
+
+      <div class="exam-config-row">
+        <label style="display:flex; align-items:center; gap:6px;">
+          <strong>Text:</strong>
+          <select id="reader-passage-select">
+            ${READER_PASSAGES.map(
+              (p) => `<option value="${esc(p.id)}" ${selectedReaderPassageId === p.id ? 'selected' : ''}>${esc(p.level)} · ${esc(p.titleDe)}</option>`
+            ).join('')}
+            <option value="custom" ${isCustom ? 'selected' : ''}>✏️ Eigenen deutschen Text einfügen</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-sm btn-accent" id="btn-reader-speak-all">🔊 Text vorlesen</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-reader-stop-speak">⏹️ Stopp</button>
+        <span class="muted" style="font-size:0.8rem; margin-left:auto;">Gesamt gespeichert: ${globalCounts.known} bekannt · ${globalCounts.learning} im Training</span>
+      </div>
+
+      ${
+        isCustom
+          ? `<div style="margin-bottom:12px;">
+              <textarea id="reader-custom-input" rows="4" placeholder="Deutschen Artikel, Nachricht oder Prüfungstext hier einfügen …" style="width:100%;">${esc(customReaderText)}</textarea>
+              <div style="margin-top:8px;">
+                <button type="button" class="btn btn-sm btn-primary" id="btn-reader-load-custom">📄 Text analysieren &amp; laden</button>
+              </div>
+            </div>`
+          : `<div class="muted" style="font-size:0.82rem; margin-bottom:10px;">${esc(passage.topic)} · ${esc(passage.source)} · ${stats.totalWords} Wörter</div>`
+      }
+
+      <div class="reader-passage-box" id="reader-passage-box" lang="de">${tokens
+        .map((tok) => {
+          if (tok.type !== 'word') return esc(tok.text);
+          const st = wordStatusMap[tok.key] || 'new';
+          const isSel = selectedReaderWord && selectedReaderWord.key === tok.key;
+          return `<button type="button" class="reader-token reader-token-${st}${isSel ? ' selected' : ''}" data-word="${esc(tok.text)}" data-key="${esc(tok.key)}" title="${esc(WORD_STATUS_META[st].labelDe)}">${esc(tok.text)}</button>`;
+        })
+        .join('')}</div>
+
+      ${
+        selectedReaderWord
+          ? `<div class="reader-word-panel" id="reader-word-panel">
+              <div>
+                <strong style="font-size:1.05rem;">${esc(selectedReaderWord.text)}</strong>
+                <span class="badge ${WORD_STATUS_META[activeWordStatus].badgeClass}" style="margin-left:6px;">${esc(WORD_STATUS_META[activeWordStatus].labelDe)}</span>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-outline" id="btn-rw-speak">🔊 Aussprechen</button>
+                <button type="button" class="btn btn-sm ${activeWordStatus === 'new' ? 'btn-primary' : 'btn-outline'} rw-status" data-status="new">Neu</button>
+                <button type="button" class="btn btn-sm ${activeWordStatus === 'learning' ? 'btn-primary' : 'btn-outline'} rw-status" data-status="learning">Lerne ich</button>
+                <button type="button" class="btn btn-sm ${activeWordStatus === 'known' ? 'btn-primary' : 'btn-outline'} rw-status" data-status="known">✓ Bekannt</button>
+                <button type="button" class="btn btn-sm btn-accent" id="btn-rw-save-srs">📌 In FSRS speichern</button>
+              </div>
+            </div>`
+          : `<div class="muted" style="font-size:0.84rem; margin-top:10px;">💡 Tipp: Klicke auf ein beliebiges Wort im Text, um es anzuhören, als „Bekannt“ zu markieren oder direkt als FSRS-Karteikarte zu speichern.</div>`
+      }
+    </section>
+  `;
+
+  container.querySelector('#btn-sub-modules')?.addEventListener('click', () => {
+    modulesSubView = 'modules';
+    renderView();
+  });
+  container.querySelector('#reader-passage-select')?.addEventListener('change', (e) => {
+    selectedReaderPassageId = e.target.value;
+    selectedReaderWord = null;
+    renderView();
+  });
+  container.querySelector('#btn-reader-load-custom')?.addEventListener('click', () => {
+    customReaderText = container.querySelector('#reader-custom-input')?.value || '';
+    selectedReaderWord = null;
+    renderView();
+  });
+  container.querySelector('#btn-reader-speak-all')?.addEventListener('click', () => {
+    speakGerman(activeText, appState.speechRate, selectedVoiceName);
+    recordSkillProgress('Lesen', 2, 8);
+  });
+  container.querySelector('#btn-reader-stop-speak')?.addEventListener('click', () => {
+    stopSpeaking();
+  });
+  container.querySelectorAll('.reader-token').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const word = btn.dataset.word || '';
+      const key = btn.dataset.key || '';
+      if (selectedReaderWord && selectedReaderWord.key === key) {
+        const next = nextWordStatus((appState.wordStatus || {})[key] || 'new');
+        setWordStatus(key, next);
+        appState = loadState();
+      } else {
+        selectedReaderWord = { text: word, key };
+      }
+      renderView();
+    });
+  });
+  container.querySelector('#btn-rw-speak')?.addEventListener('click', () => {
+    if (selectedReaderWord) speakGerman(selectedReaderWord.text, appState.speechRate, selectedVoiceName);
+  });
+  container.querySelectorAll('.rw-status').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!selectedReaderWord) return;
+      setWordStatus(selectedReaderWord.key, btn.dataset.status);
+      appState = loadState();
+      recordSkillProgress('Lesen', 1, 3);
+      renderView();
+    });
+  });
+  container.querySelector('#btn-rw-save-srs')?.addEventListener('click', () => {
+    if (!selectedReaderWord) return;
+    const word = selectedReaderWord.text;
+    savePhraseToSrs({
+      german: word,
+      level: isCustom ? appState.level : passage.level,
+      exampleDe: activeText.slice(0, 180),
+      source: isCustom ? 'Interaktiver Lesemodus (Eigener Text)' : passage.source
+    });
+    setWordStatus(selectedReaderWord.key, 'learning');
+    appState = loadState();
+    showToast(`„${word}“ als FSRS-Karte gespeichert!`);
+    renderView();
+  });
+}
+
 function renderModules(container) {
+  if (modulesSubView === 'reader') {
+    renderInteractiveReader(container);
+    return;
+  }
   const mod = LEARNING_MODULES.find((m) => m.id === selectedModuleId) || LEARNING_MODULES[0];
 
   container.innerHTML = `
+    <div class="subview-switcher" role="tablist" aria-label="Lernmodule oder Lesemodus">
+      <button type="button" class="btn btn-sm btn-primary" id="btn-sub-modules" aria-selected="true">📚 10 Lernmodule</button>
+      <button type="button" class="btn btn-sm btn-outline" id="btn-sub-reader">📖 Interaktiver Lesemodus (LingQ-Stil)</button>
+    </div>
     <div class="module-grid">
       ${LEARNING_MODULES.map(
         (m) => `
@@ -1809,8 +1983,13 @@ function renderModules(container) {
           skill: mod.skill
         });
         recordSkillProgress(mod.skill, 0, 5);
-      }
-    });
+    }
+  });
+});
+
+  container.querySelector('#btn-sub-reader')?.addEventListener('click', () => {
+    modulesSubView = 'reader';
+    renderView();
   });
 }
 
@@ -1823,12 +2002,25 @@ function renderSrs(container) {
   if (srsIndex >= filtered.length) srsIndex = 0;
   const card = filtered[srsIndex];
   const srsMeta = card ? appState.srs[card.id] : null;
+  const sprintState = sprintSnapshot || { state: 'idle', index: 0, total: filtered.length, completedCount: 0, pauseMs: sprintPauseMs, countdownRemainingMs: 0, card: filtered[0] || null };
+  const sprintPhaseLabel =
+    sprintState.state === 'prompt'
+      ? '🎙️ Hinweis wird vorgelesen …'
+      : sprintState.state === 'pause'
+      ? `🗣️ Sprich jetzt auf Deutsch! (${(sprintState.countdownRemainingMs / 1000).toFixed(1)}s)`
+      : sprintState.state === 'reveal'
+      ? '✅ Deutsche Lösung & Beispiel'
+      : sprintState.state === 'paused'
+      ? '⏸️ Pausiert'
+      : sprintState.state === 'done'
+      ? `🏁 Sprint abgeschlossen (${sprintState.completedCount} Karten)`
+      : 'Bereit für freihändiges Training (Media Session API aktiv)';
 
   container.innerHTML = `
     <div class="card" style="margin-bottom:16px;">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Spaced-Repetition Wortschatz (SM-2 Algorithmus)</h2>
+          <h2 class="card-title">Spaced-Repetition Wortschatz (FSRS-5 &amp; Audio-Sprint)</h2>
           <div class="muted">Farbcodierung: <span class="gender-der">der (maskulin)</span> · <span class="gender-die">die (feminin)</span> · <span class="gender-das">das (Neutrum)</span></div>
         </div>
         <select id="srs-filter">
@@ -1878,6 +2070,38 @@ function renderSrs(container) {
           : `<p class="muted">Keine Karten in diesem Filter.</p>`
       }
     </div>
+
+    <section class="card sprint-card" aria-label="Pimsleur Audio-Sprint">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">🎧 Pimsleur Audio-Sprint (Freihändig / Pendler-Modus)</h3>
+          <div class="muted">Hinweis → Sprechpause → Deutsche Lösung &amp; Beispiel automatisch vorlesen.</div>
+        </div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:0.85rem;">
+          <strong>Pause:</strong>
+          <select id="sprint-pause-select">
+            <option value="3000" ${sprintPauseMs === 3000 ? 'selected' : ''}>3 s</option>
+            <option value="4000" ${sprintPauseMs === 4000 ? 'selected' : ''}>4 s</option>
+            <option value="5000" ${sprintPauseMs === 5000 ? 'selected' : ''}>5 s</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="sprint-status-box" id="sprint-status-box">
+        <div id="sprint-phase-label" style="font-weight:700; margin-bottom:4px;">${esc(sprintPhaseLabel)}</div>
+        <div class="muted" style="font-size:0.86rem;">
+          ${sprintState.card ? `Aktuelle Karte (${sprintState.index + 1}/${sprintState.total || filtered.length}): <strong>${esc(sprintState.state === 'reveal' || sprintState.state === 'done' ? sprintState.card.german : (sprintState.card.en || sprintState.card.ar || sprintState.card.german))}</strong>` : 'Keine Karten im aktuellen Filter.'}
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
+        <button type="button" class="btn btn-sm btn-primary" id="btn-sprint-start">▶️ Sprint starten</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-sprint-pause">⏸️ Pause</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-sprint-resume">⏯️ Fortsetzen</button>
+        <button type="button" class="btn btn-sm btn-accent" id="btn-sprint-next">⏭️ Nächste Karte</button>
+        <button type="button" class="btn btn-sm btn-danger" id="btn-sprint-stop">⏹️ Stopp</button>
+      </div>
+    </section>
   `;
 
   container.querySelector('#srs-filter')?.addEventListener('change', (e) => {
@@ -1901,6 +2125,56 @@ function renderSrs(container) {
       srsFlipped = false;
       renderView();
     });
+  });
+
+  container.querySelector('#sprint-pause-select')?.addEventListener('change', (e) => {
+    sprintPauseMs = Number(e.target.value) || 4000;
+    if (commuteSprint) commuteSprint.setPauseMs(sprintPauseMs);
+  });
+  container.querySelector('#btn-sprint-start')?.addEventListener('click', () => {
+    if (commuteSprint) commuteSprint.stop();
+    if (!filtered.length) return;
+    commuteSprint = new CommuteSprintSession({
+      cards: filtered,
+      pauseMs: sprintPauseMs,
+      onUpdate: (snap) => {
+        sprintSnapshot = snap;
+        const lbl = document.querySelector('#sprint-phase-label');
+        if (lbl) {
+          lbl.textContent =
+            snap.state === 'prompt'
+              ? '🎙️ Hinweis wird vorgelesen …'
+              : snap.state === 'pause'
+              ? `🗣️ Sprich jetzt auf Deutsch! (${(snap.countdownRemainingMs / 1000).toFixed(1)}s)`
+              : snap.state === 'reveal'
+              ? '✅ Deutsche Lösung & Beispiel'
+              : snap.state === 'paused'
+              ? '⏸️ Pausiert'
+              : snap.state === 'done'
+              ? `🏁 Sprint abgeschlossen (${snap.completedCount} Karten)`
+              : 'Bereit für freihändiges Training';
+        }
+      },
+      onSpeakPrompt: (c) => speakGerman(c.en || c.german, appState.speechRate, selectedVoiceName),
+      onSpeakAnswer: (c) => speakGerman(`${c.german}. ${c.exampleDe || ''}`, appState.speechRate, selectedVoiceName),
+      onCancelSpeech: () => stopSpeaking()
+    });
+    commuteSprint.start(srsIndex);
+    recordSkillProgress('Sprechen', 2, 10);
+  });
+  container.querySelector('#btn-sprint-pause')?.addEventListener('click', () => {
+    commuteSprint?.pause();
+  });
+  container.querySelector('#btn-sprint-resume')?.addEventListener('click', () => {
+    commuteSprint?.resume();
+  });
+  container.querySelector('#btn-sprint-next')?.addEventListener('click', () => {
+    commuteSprint?.next();
+  });
+  container.querySelector('#btn-sprint-stop')?.addEventListener('click', () => {
+    commuteSprint?.stop();
+    sprintSnapshot = null;
+    renderView();
   });
 }
 
