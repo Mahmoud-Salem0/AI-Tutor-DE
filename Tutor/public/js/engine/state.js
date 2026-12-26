@@ -27,6 +27,9 @@ export function setCurrentUserId(userId) {
 
 const DEFAULT_STATE = {
   level: 'B1',
+  cefrSkills: { speaking: 'B1', listening: 'B1', reading: 'B1', writing: 'B1', interaction: 'B1', grammar: 'B1', vocabulary: 'B1' },
+  desiredRetention: 0.9,
+  examTargetDate: '',
   learningGoal: 'Flüssig im Alltag und Beruf auf Deutsch kommunizieren',
   helpLang: 'de', // 'de' | 'en' | 'ar'
   theme: 'light', // 'light' | 'dark'
@@ -90,6 +93,7 @@ export function loadState() {
     ...DEFAULT_STATE,
     ...(parsed || {}),
     skills: { ...DEFAULT_STATE.skills, ...(parsed?.skills || {}) },
+    cefrSkills: { ...DEFAULT_STATE.cefrSkills, ...(parsed?.cefrSkills || {}) },
     weaknesses: { ...(parsed?.weaknesses || {}) },
     revisionQueue: Array.isArray(parsed?.revisionQueue) ? parsed.revisionQueue : [],
     completedExercises: { ...(parsed?.completedExercises || {}) },
@@ -198,6 +202,13 @@ export function reviewSrsCard(wordId, quality) {
   const st = loadState();
   const prev = st.srs[wordId] || { interval: 0, easeFactor: 2.5, repetitions: 0, nextReview: 0 };
   let { interval, easeFactor, repetitions } = prev;
+  const desiredRetention = Math.min(0.97, Math.max(0.7, Number(st.desiredRetention || 0.9)));
+  let stability = Number(prev.stability || 0);
+  let difficulty = Number(prev.difficulty || 5);
+  let lapses = Number(prev.lapses || 0);
+  const lastReview = Number(prev.lastReview || 0);
+  const elapsedDays = lastReview ? Math.max(0, (Date.now() - lastReview) / 86_400_000) : 0;
+  const retrievability = stability > 0 ? Math.pow(1 + (19 / 81) * (elapsedDays / stability), -0.5) : 1;
 
   if (quality < 3) {
     repetitions = 0;
@@ -213,6 +224,42 @@ export function reviewSrsCard(wordId, quality) {
   const nextReview = Date.now() + interval * 86_400_000;
 
   st.srs[wordId] = { interval, easeFactor, repetitions, nextReview };
+  const fsrsGrade = quality >= 5 ? 4 : quality >= 4 ? 3 : quality >= 3 ? 2 : 1;
+  difficulty = Number(Math.min(10, Math.max(1, difficulty - 0.65 * (fsrsGrade - 3))).toFixed(2));
+  if (quality < 3) {
+    lapses += 1;
+    stability = Number(Math.max(1, stability * 0.35).toFixed(2));
+  } else if (repetitions === 1) {
+    stability = Number(Math.max(1, interval).toFixed(2));
+  } else if (repetitions === 2) {
+    stability = Number(Math.max(6, interval).toFixed(2));
+  } else {
+    const mult = fsrsGrade === 4 ? 1.3 : fsrsGrade === 2 ? 0.85 : 1.0;
+    const growth = Math.exp(0.12 * (11 - difficulty)) * Math.max(1, (1 - retrievability) * 0.8 + 1) * mult;
+    stability = Number(Math.max(interval, (stability || interval) * Math.min(3.5, growth)).toFixed(2));
+    const fsrsInterval = Math.max(1, Math.round(stability * (9 * (1 / desiredRetention - 1))));
+    interval = Math.max(interval, fsrsInterval);
+  }
+  if (st.examTargetDate) {
+    const targetMs = Date.parse(st.examTargetDate);
+    if (Number.isFinite(targetMs)) {
+      const daysUntilExam = Math.max(1, Math.floor((targetMs - Date.now()) / 86_400_000));
+      interval = Math.min(interval, daysUntilExam);
+    }
+  }
+  const adjustedNextReview = Date.now() + interval * 86_400_000;
+  st.srs[wordId] = {
+    interval,
+    easeFactor,
+    repetitions,
+    nextReview: adjustedNextReview,
+    scheduler: 'fsrs-5',
+    stability,
+    difficulty,
+    retrievability: Number(retrievability.toFixed(3)),
+    lapses,
+    lastReview: Date.now(),
+  };
   st.xp += quality >= 4 ? 8 : 4;
   st.skills.Wortschatz = Math.min(100, st.skills.Wortschatz + (quality >= 4 ? 1 : 0));
   saveState();
@@ -261,6 +308,20 @@ export function addCustomVocabCard(card) {
   else st.customVocab.unshift(newCard);
   saveState();
   return newCard;
+}
+
+export function savePhraseToSrs(phraseDe, translation = '', contextSentence = '', cefrLevel = '') {
+  const cleanPhrase = String(phraseDe || '').trim();
+  if (!cleanPhrase) return null;
+  const st = loadState();
+  return addCustomVocabCard({
+    german: cleanPhrase,
+    en: String(translation || '').trim(),
+    exampleDe: String(contextSentence || cleanPhrase).trim(),
+    level: cefrLevel || st.level,
+    pos: 'Ausdruck',
+    source: 'Live-Sprachtutor (FSRS)',
+  });
 }
 
 export function getPersonalizedRecommendations() {
