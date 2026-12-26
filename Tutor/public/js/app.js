@@ -1057,7 +1057,7 @@ function ensureLiveSession() {
         role: 'assistant',
         textDe:
           payload?.mode === 'unconfigured'
-            ? '⚠️ Live-KI-Gespräch erfordert einen serverseitigen GEMINI_API_KEY oder OPENAI_API_KEY (oder LiveKit Agents). Deine Äußerung wurde jedoch sofort mit der lokalen Duden/IDS-Grammatikprüfung analysiert:'
+            ? '⚠️ Live-KI-Gespräch erfordert einen serverseitigen GEMINI_API_KEY, GROQ_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY oder COHERE_API_KEY (oder LiveKit Agents). Deine Äußerung wurde jedoch sofort mit der lokalen Duden/IDS-Grammatikprüfung analysiert:'
             : `⚠️ ${payload?.error || 'KI-Verbindung unterbrochen.'}`,
         support:
           localCorrs.length === 0
@@ -1091,7 +1091,7 @@ function renderTutor(container) {
     ${
       !backendCaps.liveAiConfigured && !backendCaps.liveKitWebRtcConfigured
         ? `<div id="unconfigured-ai-banner" class="correction-card" style="margin-top:0; margin-bottom:14px; border-left-color:var(--primary);">
-            <strong>Hinweis zur Live-KI-Konfiguration:</strong> Aktuell ist kein serverseitiger API-Schlüssel (<code>GEMINI_API_KEY</code> oder <code>OPENAI_API_KEY</code>) gesetzt. Es werden <strong>keine gefälschten Chatbot-Antworten</strong> simuliert. Mikrofon, Live-Transkription, Audio-Visualizer und die lokale Duden/IDS-Grammatikprüfung sind aktiv; für unbegrenzte Live-KI-Gespräche setze den Schlüssel auf dem Server (siehe <code>DEPLOYMENT_AND_GOOGLE_SITES.md</code>).
+            <strong>Hinweis zur Live-KI-Konfiguration:</strong> Aktuell ist kein serverseitiger API-Schlüssel (<code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code>, <code>NVIDIA_API_KEY</code>, <code>OPENROUTER_API_KEY</code> oder <code>COHERE_API_KEY</code>) gesetzt. Es werden <strong>keine gefälschten Chatbot-Antworten</strong> simuliert. Mikrofon, Live-Transkription, Audio-Visualizer und die lokale Duden/IDS-Grammatikprüfung sind aktiv; für unbegrenzte Live-KI-Gespräche setze den Schlüssel auf dem Server (siehe <code>DEPLOYMENT_AND_GOOGLE_SITES.md</code>).
           </div>`
         : ''
     }
