@@ -46,7 +46,8 @@ export function getBackendCapabilities(env = process.env) {
   const hasGroq = Boolean(String(env.GROQ_API_KEY || '').trim());
   const hasMistral = Boolean(String(env.MISTRAL_API_KEY || '').trim());
   const hasOpenRouter = Boolean(String(env.OPENROUTER_API_KEY || '').trim());
-  const hasOpenAI = Boolean(String(env.OPENAI_API_KEY || '').trim());
+  const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
+  const hasOpenAI = allowOpenAi && Boolean(String(env.OPENAI_API_KEY || '').trim());
   const hasLiveKit = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
   const anyAi = hasGemini || hasGroq || hasMistral || hasOpenRouter || hasOpenAI;
   const activeProvider = (
@@ -125,7 +126,8 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
       extraHeaders: {}
     });
   }
-  if (openaiKey) {
+  const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
+  if (allowOpenAi && openaiKey) {
     chain.push({
       provider: 'openai',
       model: String(env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
