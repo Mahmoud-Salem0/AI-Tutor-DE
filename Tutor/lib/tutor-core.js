@@ -97,19 +97,19 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
     }
   }
   if (openRouterKey) {
-    const orPrimary = String(env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free').trim();
+    const rawOrModel = String(env.OPENROUTER_MODEL || '').trim();
+    const orPrimary =
+      rawOrModel && !/^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(rawOrModel)
+        ? rawOrModel
+        : 'openrouter/free';
     const orHeaders = { 'HTTP-Referer': 'https://ai-tutor-de.vercel.app', 'X-Title': 'DeutschMeister AI' };
-    chain.push({
-      provider: 'openrouter',
-      model: orPrimary,
-      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-      apiKey: openRouterKey,
-      extraHeaders: orHeaders
-    });
-    if (orPrimary !== 'openrouter/free') {
+    const orModels = [orPrimary, 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'].filter(
+      (m, i, arr) => m && arr.indexOf(m) === i
+    );
+    for (const model of orModels) {
       chain.push({
         provider: 'openrouter',
-        model: 'openrouter/free',
+        model,
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         apiKey: openRouterKey,
         extraHeaders: orHeaders
