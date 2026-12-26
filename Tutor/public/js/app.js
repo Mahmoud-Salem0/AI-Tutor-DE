@@ -854,7 +854,7 @@ function updateChatDomOnly() {
         ${
           m.role === 'assistant'
             ? `<div class="msg-actions">
-                <button type="button" class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button>
+                <button type="button" class="btn btn-sm btn-outline btn-speak-msg" data-text="${esc(m.textDe)}">🔊 Anhören</button> <button type="button" class="btn btn-sm btn-outline btn-save-phrase" data-text="${esc(m.textDe)}" title="Phrase in FSRS-Wortschatz speichern">📌 Merken (FSRS)</button>
                 ${listeningModeHidden ? `<button type="button" class="btn btn-sm btn-outline btn-reveal-msg" data-idx="${idx}">👁️ Text zeigen</button>` : ''}
                 ${renderFeedbackStarsHtml(idx, m.textDe)}
               </div>`
@@ -873,7 +873,7 @@ function updateChatDomOnly() {
   box.scrollTop = box.scrollHeight;
 
   box.querySelectorAll('.btn-speak-msg').forEach((btn) => {
-    btn.addEventListener('click', () => ensureLiveSession().speakReply(btn.dataset.text));
+    btn.addEventListener('click', () => ensureLiveSession().speakReply(btn.dataset.text)); }); box.querySelectorAll('.btn-save-phrase').forEach((btn) => { btn.addEventListener('click', () => { const saved = savePhraseToSrs(btn.dataset.text, '', btn.dataset.text, appState.level); if (saved) { btn.textContent = '✅ Gespeichert'; btn.disabled = true; showToast('📌 Phrase in deinen FSRS-Wortschatz gespeichert!'); } });
   });
   box.querySelectorAll('.btn-reveal-msg').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2228,20 +2228,7 @@ function renderAssessment(container) {
       </section>
 
       <div style="display:flex; flex-direction:column; gap:16px;">
-        <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">📚 Vertrauenswürdige Quellen</h2>
-            <span class="badge">DE · EN · العربية</span>
-          </div>
-          <p class="muted" style="margin-top:0; font-size:0.86rem;">
-            Alle Prüfungsaufgaben orientieren sich an anerkannten DaF-Referenzen (Goethe-Institut, telc, ÖSD, TestDaF, Duden, IDS grammis &amp; DW Learn German) und bieten präzise Erklärungen auf Deutsch, Englisch und Arabisch.
-          </p>
-          <div style="display:flex; flex-wrap:wrap; gap:6px;">
-            ${Object.values(QUESTION_TYPE_META)
-              .map((m) => `<span class="badge">${m.icon} ${esc(m.labelDe)}</span>`)
-              .join('')}
-          </div>
-        </section>
+        ${(() => { const activeBody = OFFICIAL_EXAM_BODIES[selectedExamBody] || OFFICIAL_EXAM_BODIES.goethe; const sampleEntries = Object.entries(activeBody.officialSampleUrls || {}).slice(0, 4); return `<section class="card"><div class="card-header"><h2 class="card-title">🏛️ Offizielle Prüfungsformate</h2><span class="badge">${esc(activeBody.name)}</span></div><div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">${Object.values(OFFICIAL_EXAM_BODIES).map((b) => `<button type="button" class="btn btn-sm ${b.id === activeBody.id ? 'btn-primary' : 'btn-outline'} exam-body-tab" data-body="${esc(b.id)}">${esc(b.name)}</button>`).join('')}</div><div style="font-size:0.88rem; display:flex; flex-direction:column; gap:6px;"><div><strong>${esc(activeBody.fullName)}</strong></div>${activeBody.regionalFocus ? `<div class="muted">${esc(activeBody.regionalFocus)}</div>` : ''}<div><strong>Module:</strong> ${esc(activeBody.modules.join(' · '))}</div><div><strong>Bestehensregel:</strong> ${esc(activeBody.passingRule)}</div><div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;">${sampleEntries.map(([label, url]) => `<a class="btn btn-sm btn-outline" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} Modellsatz ↗</a>`).join('')}</div><div class="muted" style="font-size:0.78rem; margin-top:4px;">${esc(activeBody.practiceDisclaimerDe)}</div></div></section>`; })()}
 
         <section class="card">
           <div class="card-header">
@@ -2273,7 +2260,7 @@ function renderAssessment(container) {
     </div>
   `;
 
-  // Mode switching
+  container.querySelectorAll('.exam-body-tab').forEach((btn) => { btn.addEventListener('click', () => { selectedExamBody = btn.dataset.body || 'goethe'; renderView(); }); }); // Mode switching
   container.querySelectorAll('.exam-mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nextMode = btn.dataset.mode;
