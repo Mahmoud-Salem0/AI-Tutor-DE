@@ -125,3 +125,17 @@ export function computePassageStats(text, wordStatusMap = {}) {
 
   return { totalWords, uniqueWords: uniqueTotal, newCount, learningCount, knownCount, knownPct };
 }
+
+export function parseImportedReaderText(rawText, filename = '') {
+  const cleaned = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 20000);
+  const title = filename ? String(filename).replace(/\.(txt|md|markdown)$/i, '').trim() : 'Eigener deutscher Text';
+  const stats = computePassageStats(cleaned, {});
+  return { title: title || 'Eigener deutscher Text', text: cleaned, wordCount: stats.totalWords };
+}
