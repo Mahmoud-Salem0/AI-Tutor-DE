@@ -68,15 +68,15 @@ import {
   bindMemorySettingsHandlers,
   renderAdminDashboard
 } from './engine/v2-client.js';
-import { initWordLookup, closeWordLookupPopup } from './engine/word-lookup.js';
+import { initWordLookup, closeWordLookupPopup, lookupGermanWordLocal, fetchGermanWordDetails } from './engine/word-lookup.js';
 import {
   READER_PASSAGES,
   WORD_STATUS_META,
   tokenizeGermanText,
   nextWordStatus,
-  computePassageStats
+  computePassageStats, parseImportedReaderText
 } from './engine/reader.js';
-import { CommuteSprintSession } from './engine/commute-sprint.js';
+import { CommuteSprintSession } from './engine/commute-sprint.js'; import { scoreGermanPronunciation, buildPronunciationRevisionItem } from './engine/pronunciation.js';
 
 let appState = loadState();
 let backendCaps = {
@@ -103,8 +103,8 @@ let myUsageQuota = null;
 let selectedExamBody = 'goethe';
 let modulesSubView = 'modules'; // 'modules' | 'reader'
 let selectedReaderPassageId = 'reader_b1_homeoffice';
-let customReaderText = '';
-let selectedReaderWord = null; // { text, key }
+let customReaderText = ''; let customReaderTitle = '';
+let selectedReaderWord = null; let readerWordLookupCache = {}; // { text, key }
 let sprintPauseMs = 4000;
 let commuteSprint = null;
 let sprintSnapshot = null;
@@ -1612,7 +1612,7 @@ function renderInteractiveReader(container) {
   const wordStatusMap = appState.wordStatus || {};
   const stats = computePassageStats(activeText, wordStatusMap);
   const globalCounts = getWordStatusCounts();
-  const activeWordStatus = selectedReaderWord ? wordStatusMap[selectedReaderWord.key] || 'new' : null;
+  const activeWordStatus = selectedReaderWord ? wordStatusMap[selectedReaderWord.key] || 'new' : null; const activeLookup = selectedReaderWord ? (readerWordLookupCache[selectedReaderWord.key] && readerWordLookupCache[selectedReaderWord.key] !== 'loading' ? readerWordLookupCache[selectedReaderWord.key] : lookupGermanWordLocal(selectedReaderWord.text, activeText)) : null; const activeLookupLoading = selectedReaderWord && readerWordLookupCache[selectedReaderWord.key] === 'loading';
 
   container.innerHTML = `
     <div class="subview-switcher" role="tablist" aria-label="Lernmodule oder Lesemodus">
@@ -1644,7 +1644,7 @@ function renderInteractiveReader(container) {
           </select>
         </label>
         <button type="button" class="btn btn-sm btn-accent" id="btn-reader-speak-all">🔊 Text vorlesen</button>
-        <button type="button" class="btn btn-sm btn-outline" id="btn-reader-stop-speak">⏹️ Stopp</button>
+        <button type="button" class="btn btn-sm btn-outline" id="btn-reader-stop-speak">⏹️ Stopp</button> <label class="btn btn-sm btn-outline" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;">.txt / .md importieren <input type="file" id="reader-file-input" accept=".txt,.md,text/plain,text/markdown" style="display:none;" /></label>
         <span class="muted" style="font-size:0.8rem; margin-left:auto;">Gesamt gespeichert: ${globalCounts.known} bekannt · ${globalCounts.learning} im Training</span>
       </div>
 
@@ -1672,7 +1672,7 @@ function renderInteractiveReader(container) {
         selectedReaderWord
           ? `<div class="reader-word-panel" id="reader-word-panel">
               <div>
-                <strong style="font-size:1.05rem;">${esc(selectedReaderWord.text)}</strong>
+                <strong style="font-size:1.05rem;">${esc(selectedReaderWord.text)}</strong>${activeLookup?.article ? ` <span class="badge ${esc(activeLookup.genderClass || '')}" style="margin-left:6px;">${esc(activeLookup.article)}</span>` : ''}${activeLookup?.pos ? ` <span class="muted" style="font-size:0.8rem; margin-left:6px;">${esc(activeLookup.pos)}</span>` : ''}${activeLookup?.plural ? ` <span class="muted" style="font-size:0.8rem; margin-left:6px;">Pl.: ${esc(activeLookup.plural)}</span>` : ''}${activeLookupLoading ? `<div class="reader-dict-box muted" style="font-size:0.84rem; margin-top:6px;">Wörterbuch wird geladen …</div>` : activeLookup ? `<div class="reader-dict-box" style="font-size:0.84rem; margin-top:6px;">${activeLookup.meaningEn ? `<div><strong>EN:</strong> ${esc(activeLookup.meaningEn)}</div>` : ''}${activeLookup.meaningAr ? `<div dir="rtl"><strong>AR:</strong> ${esc(activeLookup.meaningAr)}</div>` : ''}${activeLookup.grammarSummary ? `<div class="muted">${esc(activeLookup.grammarSummary)}</div>` : ''}${activeLookup.conjugation ? `<div class="muted">${esc(activeLookup.conjugation)}</div>` : ''}</div>` : ''}
                 <span class="badge ${WORD_STATUS_META[activeWordStatus].badgeClass}" style="margin-left:6px;">${esc(WORD_STATUS_META[activeWordStatus].labelDe)}</span>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -1697,7 +1697,7 @@ function renderInteractiveReader(container) {
     selectedReaderWord = null;
     renderView();
   });
-  container.querySelector('#btn-reader-load-custom')?.addEventListener('click', () => {
+  container.querySelector('#reader-file-input')?.addEventListener('change', async (e) => { const file = e.target.files?.[0]; if (!file) return; const raw = await file.text(); const parsed = parseImportedReaderText(raw, file.name); customReaderTitle = parsed.title || file.name; customReaderText = parsed.text || raw; selectedReaderPassageId = 'custom'; selectedReaderWord = null; renderView(); }); container.querySelector('#btn-reader-load-custom')?.addEventListener('click', () => {
     customReaderText = container.querySelector('#reader-custom-input')?.value || '';
     selectedReaderWord = null;
     renderView();
@@ -1718,7 +1718,7 @@ function renderInteractiveReader(container) {
         setWordStatus(key, next);
         appState = loadState();
       } else {
-        selectedReaderWord = { text: word, key };
+        selectedReaderWord = { text: word, key }; if (!lookupGermanWordLocal(word, activeText) && !readerWordLookupCache[key]) { readerWordLookupCache[key] = 'loading'; fetchGermanWordDetails(word, activeText, isCustom ? appState.level : passage.level).then((res) => { readerWordLookupCache[key] = res || null; renderView(); }).catch(() => { readerWordLookupCache[key] = null; renderView(); }); }
       }
       renderView();
     });
@@ -1739,7 +1739,7 @@ function renderInteractiveReader(container) {
     if (!selectedReaderWord) return;
     const word = selectedReaderWord.text;
     savePhraseToSrs({
-      german: word,
+      german: word, article: activeLookup?.article || '', plural: activeLookup?.plural || '', en: activeLookup?.meaningEn || '', ar: activeLookup?.meaningAr || '',
       level: isCustom ? appState.level : passage.level,
       exampleDe: activeText.slice(0, 180),
       source: isCustom ? 'Interaktiver Lesemodus (Eigener Text)' : passage.source
@@ -1925,7 +1925,7 @@ function renderModules(container) {
               : analysis.corrections.map(renderCorrectionCardHtml).join('')
           }`;
         }
-        recordSkillProgress('Sprechen', 3, 12);
+        const targetSentence = mod.speakingPractice?.modelAnswerDe || ''; const pron = targetSentence ? scoreGermanPronunciation(targetSentence, txt) : null; if (out && pron) { const chips = (pron.words || []).map((w) => `<span class="pron-chip pron-chip-${esc(w.status)}">${esc(w.target || w.word || '')}</span>`).join(''); const tips = (pron.phonemeTips || []).map((p) => `<div class="pron-phoneme-tip"><strong>${esc(p.labelDe || '')}</strong><div>${esc(p.tipDe || '')}</div>${helpBlock(p.tipEn || '', p.tipAr || '')}</div>`).join(''); out.insertAdjacentHTML('beforeend', `<div class="pron-feedback-box"><div class="pron-score"><strong>${esc(String(pron.overallScore))}% Trefferquote</strong> — ${esc(pron.summaryDe || '')}</div><div class="pron-chip-row">${chips}</div>${tips}<button type="button" class="btn btn-sm btn-outline" id="btn-pron-save-rev" style="margin-top:8px;">In Wiederholung speichern</button></div>`); out.querySelector('#btn-pron-save-rev')?.addEventListener('click', () => { const item = buildPronunciationRevisionItem(targetSentence, pron); addToRevisionQueue(item); logWeakness('Aussprache', item.explanationDe); }); } if (pron) recordSkillProgress('Aussprache', pron.overallScore >= 80 ? 4 : 2, 10); recordSkillProgress('Sprechen', 3, 12);
       },
       onError: (msg) => showToast(msg)
     });
