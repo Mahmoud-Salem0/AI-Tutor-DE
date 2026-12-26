@@ -115,6 +115,53 @@ function isHttpsRequest(req) {
   );
 }
 
+const AUTH_RATE_LIMIT_MAP = new Map();
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_MAX_REQUESTS = 20;
+
+function checkAuthBruteForceLimit(req) {
+  const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = fwd || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  const entry = AUTH_RATE_LIMIT_MAP.get(ip);
+  if (!entry || now - entry.windowStart >= AUTH_RATE_WINDOW_MS) {
+    AUTH_RATE_LIMIT_MAP.set(ip, { windowStart: now, count: 1 });
+    if (AUTH_RATE_LIMIT_MAP.size > 5000) {
+      for (const [k, v] of AUTH_RATE_LIMIT_MAP) {
+        if (now - v.windowStart >= AUTH_RATE_WINDOW_MS) AUTH_RATE_LIMIT_MAP.delete(k);
+      }
+    }
+    return { allowed: true };
+  }
+  entry.count += 1;
+  if (entry.count > AUTH_RATE_MAX_REQUESTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((AUTH_RATE_WINDOW_MS - (now - entry.windowStart)) / 1000) };
+  }
+  return { allowed: true };
+}
+
+function isOriginAllowedForMutation(req) {
+  const origin = String(req.headers?.origin || '').trim();
+  if (!origin) return true;
+  let originHost = '';
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const reqHost = String(req.headers?.host || '').toLowerCase().trim();
+  if (reqHost && originHost === reqHost) return true;
+  if (
+    originHost === 'sites.google.com' ||
+    originHost.endsWith('.sites.google.com') ||
+    originHost.endsWith('.googleusercontent.com') ||
+    originHost.endsWith('.gstatic.com')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Handles all /api/auth/*, /api/memory*, /api/sessions/*, /api/reports*,
  * /api/feedback*, /api/providers/*, and /api/admin/* endpoints.
@@ -124,6 +171,28 @@ export async function handleV2ApiRequest(req, res, pathname, body = {}, env = pr
   await ensureStorageInitialized();
   const method = String(req.method || 'GET').toUpperCase();
   const secureCookie = isHttpsRequest(req);
+
+  if (
+    ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) &&
+    pathname !== '/api/autonomy/cron' &&
+    req.headers?.cookie &&
+    !isOriginAllowedForMutation(req)
+  ) {
+    sendJson(res, 403, { error: 'Forbidden: cross-origin mutation blocked.', code: 'CSRF_ORIGIN_MISMATCH' });
+    return true;
+  }
+
+  if (
+    method === 'POST' &&
+    (pathname === '/api/auth/login' || pathname === '/api/auth/request-reset' || pathname === '/api/auth/reset-password')
+  ) {
+    const rate = checkAuthBruteForceLimit(req);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      sendJson(res, 429, { error: 'Too many authentication requests. Please retry shortly.', code: 'AUTH_RATE_LIMITED' });
+      return true;
+    }
+  }
 
   try {
     /* ======================================================================
