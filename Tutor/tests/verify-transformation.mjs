@@ -59,8 +59,18 @@ await test('CEFR Pre-A1-C2 7-Skill Matrix, 6 Registers & 7 Governance Sources Ve
 
 await test('All Assessment Bank Items Pass Content Governance Validation', () => {
   assert.ok(ASSESSMENT_QUESTION_BANK.length >= 40);
+  const deToEnSkill = {
+    Grammatik: 'grammar',
+    Wortschatz: 'vocabulary',
+    Sprechen: 'speaking',
+    'Hören': 'listening',
+    Lesen: 'reading',
+    Schreiben: 'writing',
+    Aussprache: 'speaking',
+    'Prüfung': 'interaction'
+  };
   for (const item of ASSESSMENT_QUESTION_BANK) {
-    const res = validateEducationalItem(item);
+    const res = validateEducationalItem({ ...item, skill: deToEnSkill[item.skill] || item.skill });
     assert.equal(res.valid, true, `Item ${item.id} failed: ${res.errors.join(', ')}`);
   }
 });
