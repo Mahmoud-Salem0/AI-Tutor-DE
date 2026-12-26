@@ -242,6 +242,7 @@ async function generateAiFreshExam() {
 }
 
 async function fetchMyUsageQuota() {
+  if (!getV2State()?.authenticated) return;
   try {
     const res = await fetch('/api/usage/me', { credentials: 'include' });
     if (!res.ok) return;
@@ -1279,7 +1280,8 @@ function renderTutor(container) {
       voiceName: selectedVoiceName,
       autoSpeak: autoSpeakEnabled,
       learnerWeaknesses: Object.keys(appState.weaknesses).slice(0, 5),
-      continuityContext: getContinuityPromptBlock()
+      continuityContext: getContinuityPromptBlock(),
+      isAuthenticated: Boolean(getV2State()?.authenticated)
     });
   };
   syncSessionConfig();
