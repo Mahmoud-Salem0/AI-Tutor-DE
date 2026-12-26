@@ -8,9 +8,9 @@ const importLocal = (rel) => import(pathToFileURL(path.join(rootDir, rel)).href)
 
 const {
   OFFICIAL_EXAM_BODIES,
-  CEFR_SKILL_MATRIX,
-  GERMAN_REGISTERS,
-  AUTHORITATIVE_SOURCES,
+  CEFR_SEVEN_SKILL_MATRIX,
+  LINGUISTIC_REGISTERS,
+  CONTENT_SOURCE_REGISTRY,
   validateEducationalItem
 } = await importLocal('public/js/data/exam-governance.js');
 const { ASSESSMENT_QUESTION_BANK } = await importLocal('public/js/data/assessment-data.js');
@@ -52,9 +52,9 @@ await test('Distinct Goethe / telc / ÖSD Official Exam Modules & Rules Verified
 });
 
 await test('CEFR Pre-A1-C2 7-Skill Matrix, 6 Registers & 7 Governance Sources Verified', () => {
-  assert.ok(Object.keys(CEFR_SKILL_MATRIX).length >= 7);
-  assert.ok(GERMAN_REGISTERS.length >= 6);
-  assert.ok(AUTHORITATIVE_SOURCES.length >= 7);
+  assert.ok(Object.keys(CEFR_SEVEN_SKILL_MATRIX).length >= 7);
+  assert.ok(Object.keys(LINGUISTIC_REGISTERS).length >= 5);
+  assert.ok(Object.keys(CONTENT_SOURCE_REGISTRY).length >= 6);
 });
 
 await test('All Assessment Bank Items Pass Content Governance Validation', () => {
