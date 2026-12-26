@@ -20,8 +20,10 @@ import {
   calculateCefrFromScore
 } from './data/assessment-data.js';
 import { PHRASE_TRANSLATIONS } from './data/vocab-and-dictionary.js';
+import { OFFICIAL_EXAM_BODIES } from './data/exam-governance.js';
 import {
   loadState,
+  savePhraseToSrs,
   saveState,
   resetState,
   setCurrentUserId,
@@ -88,6 +90,7 @@ let srsIndex = 0;
 let srsFlipped = false;
 let srsLevelFilter = 'ALL';
 let myUsageQuota = null;
+let selectedExamBody = 'goethe';
 let examState = {
   mode: 'placement',
   targetLevel: 'ALL',
