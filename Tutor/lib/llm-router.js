@@ -37,7 +37,7 @@ export const DEFAULT_PROVIDERS = [
     priority: 100,
     germanQualityScore: 95,
     contextWindow: 1000000,
-    estCostPer1kUsd: 0.00025,
+    estCostPer1kUsd: 0,
     commercialUse: 'Allowed (paid/API terms)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
@@ -142,32 +142,34 @@ export const DEFAULT_PROVIDERS = [
     name: 'Groq (GPT-OSS 120B)',
     region: 'US / Open-Weight',
     model: 'openai/gpt-oss-120b',
+    fallbackModels: ['llama-3.1-8b-instant'],
     envKey: 'GROQ_API_KEY',
     apiStyle: 'openai',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
     enabled: true,
-    priority: 86,
+    priority: 92,
     germanQualityScore: 89,
     contextWindow: 131072,
-    estCostPer1kUsd: 0.0005,
-    commercialUse: 'Apache 2.0 (GPT-OSS)',
-    taskRoles: ['live_voice', 'summarization', 'recommendations']
+    estCostPer1kUsd: 0,
+    commercialUse: 'Apache 2.0 (GPT-OSS / Llama)',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
   {
     id: 'openrouter',
     name: 'OpenRouter (Multi-Model Gateway)',
     region: 'US / Global',
-    model: 'meta-llama/llama-3.3-70b-instruct',
+    model: 'meta-llama/llama-3.3-70b-instruct:free',
+    fallbackModels: ['openrouter/free'],
     envKey: 'OPENROUTER_API_KEY',
     apiStyle: 'openai',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     enabled: true,
-    priority: 82,
+    priority: 89,
     germanQualityScore: 88,
     contextWindow: 128000,
-    estCostPer1kUsd: 0.0005,
-    commercialUse: 'Varies by upstream model',
-    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report']
+    estCostPer1kUsd: 0,
+    commercialUse: 'Varies by upstream model (:free routes)',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
   {
     id: 'together',
@@ -353,10 +355,11 @@ function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300,
     const isBillingOrQuota =
       httpStatus === 402 ||
       /billing|credit|balance|subscription|payment|3D Secure|insufficient_balance/i.test(errText);
+    const isDailyLimit = httpStatus === 429 && /perday|daily|rpd|tpd|tokens per day|requests per day/i.test(errText);
     t.lastStatus = isBillingOrQuota ? 'billing_required' : httpStatus === 429 ? 'rate_limited' : 'error';
     t.lastError = errText;
     // 30-min cooldown for unfunded/billing-blocked providers; 60s cooldown for transient 429/5xx
-    t.cooldownUntil = Date.now() + (isBillingOrQuota ? 30 * 60_000 : 60_000);
+    t.cooldownUntil = Date.now() + (isBillingOrQuota ? 30 * 60_000 : isDailyLimit ? 10 * 60_000 : 60_000);
   }
 
   const estCostUsd = ok ? (estTokens / 1000) * (provider.estCostPer1kUsd || 0) : 0;
@@ -454,6 +457,10 @@ async function invokeSingleProvider(provider, { systemPrompt, messages, maxToken
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey && provider.id !== 'self_hosted') headers.Authorization = `Bearer ${apiKey}`;
     if (provider.id === 'self_hosted' && env.SELF_HOSTED_LLM_KEY) headers.Authorization = `Bearer ${env.SELF_HOSTED_LLM_KEY}`;
+      if (provider.id === 'openrouter') {
+        headers['HTTP-Referer'] = 'https://ai-tutor-de.vercel.app';
+        headers['X-Title'] = 'DeutschMeister AI';
+      }
     const resp = await fetchImpl(provider.endpoint, {
       method: 'POST',
       headers,
@@ -487,6 +494,21 @@ async function invokeSingleProvider(provider, { systemPrompt, messages, maxToken
  * Routes a completion request across ranked healthy providers with automatic failover
  * while preserving the complete conversation history across provider switches.
  */
+function compactMessagesForTask(messages = [], taskType = 'live_voice') {
+  const list = Array.isArray(messages) ? messages : [];
+  if (taskType !== 'live_voice' || list.length <= 8) {
+    return list.map((m, idx) => ({
+      role: m.role,
+      content: String(m.content || '').slice(0, idx === list.length - 1 ? 1200 : taskType === 'live_voice' ? 500 : 1200)
+    }));
+  }
+  const recent = list.slice(-8);
+  return recent.map((m, idx) => ({
+    role: m.role,
+    content: String(m.content || '').slice(0, idx === recent.length - 1 ? 1200 : 500)
+  }));
+}
+
 export async function routeCompletion(
   { taskType = 'live_voice', systemPrompt, messages, maxTokens = 450, temperature = 0.55 },
   { env = process.env, fetchImpl = fetch, preferredProviderId = '' } = {}
@@ -503,30 +525,45 @@ export async function routeCompletion(
     return { ok: false, status: 503, error: 'Kein konfigurierter KI-Anbieter verfügbar.', attempts: [] };
   }
 
+  const compactMessages = compactMessagesForTask(messages, taskType);
   const attempts = [];
   for (const provider of ranked) {
-    const res = await invokeSingleProvider(provider, { systemPrompt, messages, maxTokens, temperature }, env, fetchImpl);
-    recordTelemetry(provider, { ...res, taskType });
-    attempts.push({
-      providerId: provider.id,
-      model: provider.model,
-      ok: res.ok,
-      httpStatus: res.httpStatus,
-      latencyMs: res.latencyMs,
-      error: res.ok ? '' : res.error
-    });
-    if (res.ok && res.text) {
-      return {
-        ok: true,
-        status: 200,
+const candidateModels = [provider.model, ...(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])]
+      .filter((m, i, arr) => m && arr.indexOf(m) === i);
+    let lastRes = null;
+    for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+      const modelToUse = candidateModels[mIdx];
+      const activeProvider = modelToUse === provider.model ? provider : { ...provider, model: modelToUse };
+      const res = await invokeSingleProvider(activeProvider, { systemPrompt, messages: compactMessages, maxTokens, temperature }, env, fetchImpl);
+      lastRes = res;
+      attempts.push({
         providerId: provider.id,
-        providerName: provider.name,
-        model: provider.model,
+        model: modelToUse,
+        ok: res.ok,
+        httpStatus: res.httpStatus,
         latencyMs: res.latencyMs,
-        text: res.text,
-        fallbackUsed: attempts.length > 1,
-        attempts
-      };
+        error: res.ok ? '' : res.error
+      });
+      if (res.ok && res.text) {
+        recordTelemetry(activeProvider, { ...res, taskType });
+        return {
+          ok: true,
+          status: 200,
+          providerId: provider.id,
+          providerName: provider.name,
+          model: modelToUse,
+          latencyMs: res.latencyMs,
+          text: res.text,
+          fallbackUsed: attempts.length > 1,
+          attempts
+        };
+      }
+      if (![402, 404, 429, 500, 502, 503, 504].includes(res.httpStatus)) {
+        break;
+      }
+    }
+    if (lastRes && !lastRes.ok) {
+      recordTelemetry(provider, { ...lastRes, taskType });
     }
   }
 
