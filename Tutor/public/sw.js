@@ -1,11 +1,12 @@
 /* DeutschMeister AI — Service Worker (Offline App Shell + Network-Only Live API) */
-const CACHE_NAME = 'deutschmeister-shell-v17';
+const CACHE_NAME = 'deutschmeister-shell-v18';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/css/styles.css',
   '/manifest.webmanifest',
   '/icons/icon.svg',
+  '/icons/apple-touch-icon.png',
   '/js/app.js',
   '/js/engine/v2-client.js',
   '/js/engine/word-lookup.js',
