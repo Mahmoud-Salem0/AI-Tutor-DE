@@ -4,11 +4,11 @@
 
 ## Current Release Metadata
 - **Application:** DeutschMeister AI (AI Deutsch Tutor)
-- **Current Stable Version:** `4.3.0`
+- **Current Stable Version:** `4.3.1`
 - **Authoritative Code Repository:** `https://github.com/Mahmoud-Salem0/AI-Tutor-DE` (`main`, subdirectory `Tutor/`)
 - **Live Production URL:** `https://ai-tutor-de.vercel.app`
-- **Google Drive Knowledge & Recovery Package:** `DeutschMeister_AI_v3.1.0_Complete_Project_Documentation_Updated_2026-12-25.docx` (`https://drive.google.com/file/d/10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c/view?usp=drivesdk`)
-- **Service Worker Cache:** `deutschmeister-shell-v17`
+- **Google Drive Knowledge & Recovery Package:** `DeutschMeister_AI_Autonomous_Recovery` (`PHASE0_BACKUP_MANIFEST_V4.0.0_2026-12-26.md`, `RELEASE_RECOVERY_MANIFEST_V4.2.0_2026-12-26`, `RELEASE_RECOVERY_MANIFEST_V4.3.0_2026-12-26`, and `DeutschMeister_AI_v4.3.0_Complete_Project_Documentation_Handbook.docx`)
+- **Service Worker Cache:** `deutschmeister-shell-v18`
 
 ## Autonomy Levels Policy
 - **Level 1 — Observe:** Collect and analyze runtime telemetry; detect recurring patterns; generate evidence-backed improvement proposals only.
@@ -25,15 +25,17 @@
 - **API Error Rate Ceiling:** `<= 5.0%` (rollback trigger if delta `>= +5.0%` or absolute `> 10.0%`)
 - **Voice First-Audio Latency Target:** `<= 2500 ms` (rollback trigger if degradation `>= +35%`)
 - **Negative Feedback Ceiling:** `<= 20.0%` (rollback trigger if delta `>= +15.0%`)
-- **Automated Verification Suites Required:** `verify-app.mjs` (10/10), `verify-v2.mjs` (10/10), `verify-v31.mjs` (9/9), `verify-voice-timing.mjs` (7/7), `verify-autonomous-system.mjs`
+- **Automated Verification Suites Required:** `verify-app.mjs` (10/10), `verify-v2.mjs` (10/10), `verify-v31.mjs` (9/9), `verify-voice-timing.mjs` (7/7), `verify-autonomous-system.mjs` (7/7), `verify-transformation.mjs` (8/8), `verify-v42.mjs` (8/8), `verify-v43.mjs` (7/7), `verify-v431-mobile.mjs` (7/7) — `74/74` total checks
 
 ## Approved & Deployed Improvements Ledger
 <!-- AUTONOMOUS_LEDGER_START -->
 ```json
 {
-  "manifestVersion": 1,
-  "stableVersion": "4.3.0",
-  "lastUpdatedAt": "2026-12-25T19:45:00.000Z",
+  "manifestVersion": 2,
+  "stableVersion": "4.3.1",
+  "lastUpdatedAt": "2026-12-26T20:05:00.000Z",
+  "authoritativeCommit": "ea9aacb",
+  "driveRecoveryFolderId": "15eaqZaVUugt3SrfuhNTl31LtXoEnfIRb",
   "driveRecoveryFileId": "10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c",
   "approved": [
     {
@@ -69,6 +71,7 @@
 }
 ```
 <!-- AUTONOMOUS_LEDGER_END -->
+
 ## Future Improvements Roadmap (Queued for V4.4+)
 Saved per product owner direction (2026-12-26) for upcoming release cycles while maintaining the strict $0/month free-tier architecture:
 1. **Real-Learner Pilot & Telemetry Tuning:** Onboard the 6 active users on production (`https://ai-tutor-de.vercel.app`), collect 3–5 days of Live Voice, Interactive Reader, and Audio Sprint telemetry, and tune free-tier LLM provider weights, voice timing presets, and daily quotas via Admin → Autonomie (L1–L5) and AI-Nutzung.

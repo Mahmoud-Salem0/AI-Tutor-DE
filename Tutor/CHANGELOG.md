@@ -2,6 +2,47 @@
 
 All notable changes to this project are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [4.3.1] - 2026-12-26 (Mobile & iOS Chrome Mic Hardening)
+### Added
+- **Zero-Cost Mobile & iOS Chrome STT Fallback (`api/stt.js`, `server.js`):** Added `POST /api/stt` powered by free-tier Groq Whisper (`whisper-large-v3-turbo`) with comma-separated `GROQ_API_KEY` `429` multi-key rotation, 4 MB cap, rate limiting, `403 TAB_ACCESS_DENIED`, and per-user daily quota parity.
+- **Universal Phone Mic Support (`public/js/engine/speech.js`, `public/js/engine/live-voice.js`):** Added `MediaRecorder` (`audio/mp4` on iOS, `audio/webm` on Android) + `/api/stt` fallback inside `createGermanRecognizer()` (Pronunciation Practice & Translator mic) and `LiveVoiceSession._startMediaRecorderFallback()` (VAD-gated hands-free Live Voice) so **iOS Chrome (`CriOS`)**, iOS Firefox, and Desktop Firefox have full working microphone speech recognition at $0/month.
+- **iOS Home Screen Icon & Mobile Verification Suite:** Added `180×180` PNG `public/icons/apple-touch-icon.png` and `tests/verify-v431-mobile.mjs` (`7/7` checks).
+
+### Fixed
+- **iOS Neural Cloud TTS Autoplay (`public/js/engine/speech.js`):** Added `primeCloudAudio()` reusing a single gesture-unlocked `<audio playsinline>` element so Reader, Modules, SRS, and Audio Sprint play Google Neural Cloud German voice on iPhone without `NotAllowedError`.
+- **iOS `AudioContext` & Mobile Restart Guard (`public/js/engine/live-voice.js`):** Explicitly resumed suspended `AudioContext` after `getUserMedia` and added a `200 ms` `rec.onend` debounce to prevent Android Chrome double-beep loops and iOS Safari `InvalidStateError` races.
+- **Mobile Viewport & Zoom Polish (`public/css/styles.css`, `public/sw.js`):** Enforced `font-size: 16px` on mobile `<input>`, `<textarea>`, and `<select>` (eliminating iOS focus auto-zoom), switched `.chat-box` to `50dvh`, and bumped Service Worker cache to `deutschmeister-shell-v18`.
+
+## [4.3.0] - 2026-12-26 (commits `3675b5d`, `ea9aacb`)
+### Added
+- **Browser-Side German Pronunciation & Phoneme-Level Feedback (`public/js/engine/pronunciation.js`):** Wired into Speaking Practice (`#btn-mod-speak-mic`) with accuracy scoring, word-level diff chips, 7 trilingual German phoneme diagnostic rules (`ä/ö/ü`, `ch` Ich-/Ach-Laut, `sch`/`st-`/`sp-`, `ei`/`ie`, `z`/`tz`, `pf`, `ß`/`ss`), and 1-click Revision Queue saving (`#btn-pron-save-rev`).
+- **Interactive Reader Vocabulary Depth & File Import (`public/js/engine/word-lookup.js`, `public/js/engine/reader.js`, `public/js/app.js`):** Added `lookupGermanWordLocal` and `fetchGermanWordDetails` inline article/plural/EN/AR dictionary panel with pre-filled FSRS card creation, plus `parseImportedReaderText` and `📁 .txt / .md importieren` (`#reader-file-input`) inside `renderInteractiveReader`.
+- **V4.3.0 Verification Suite & CI Gate (`tests/verify-v43.mjs`, `.github/workflows/autonomous-ci.yml`):** Added 7-check automated suite (`8/8` suites, `67/67` checks passing locally and in GitHub Actions CI Run #74 & #75).
+- **V4.4+ Future Improvements Roadmap:** Recorded queued enhancements in `IMPROVEMENT_MANIFEST.md` (Real-Learner Pilot & Telemetry Tuning; Interactive Timed Goethe/telc/ÖSD Mock Exams & Printable CEFR Certificates).
+
+### Fixed
+- **Arabic Phoneme Tip Encoding (`ea9aacb`):** Replaced all 7 Arabic `tipAr` strings in `public/js/engine/pronunciation.js` with pure ASCII `\uXXXX` Unicode escapes so Arabic coaching tips render cleanly across all editors and production builds.
+- Bumped Service Worker cache to `deutschmeister-shell-v17` (precaching `pronunciation.js`) and synchronized `index.html`, `package.json`, and `IMPROVEMENT_MANIFEST.md` to `4.3.0`.
+
+## [4.2.0] - 2026-12-26 (commits `a2993e1`, `63002a1`)
+### Added
+- **LingQ-Style Interactive German Reader (`public/js/engine/reader.js`):** Wired into `Lernmodule` with 6 curated A1–C2 passages, custom text paste, Unicode-safe German tokenizer (`ä/ö/ü/ß`), 3-state per-word mastery (`Neu` / `Lerne ich` / `Bekannt` persisted in `state.js` `wordStatus`), TTS read-aloud, and FSRS card saving.
+- **Pimsleur-Style Hands-Free Audio Recall Sprint (`public/js/engine/commute-sprint.js`):** Wired into `Wortschatz (SRS)` with due FSRS queue playback, configurable 3–5 s silent active-recall pause, target German confirmation, and Media Session API lock-screen controls.
+- **Browser-Side Adaptive Acoustic VAD & Speech Gate (`public/js/engine/vad-gate.js`):** Wired into `live-voice.js` with dynamic noise floor estimation, RMS/ZCR/spectral flatness broadband noise rejection, onset/hangover hysteresis, and optional `attachSileroOnnx` neural hook.
+- Added `tests/verify-v42.mjs` (`8/8` checks) and bumped Service Worker cache to `deutschmeister-shell-v16`.
+
+## [4.1.0] - 2026-12-26 (commit `79425ec`)
+### Added
+- **Official Exam Governance (`public/js/data/exam-governance.js`):** Separate specifications for Goethe-Institut, telc `Sprachbausteine`, and ÖSD D-A-CH, plus `CEFR_SEVEN_SKILL_MATRIX`, `LINGUISTIC_REGISTERS`, `CONTENT_SOURCE_REGISTRY`, and `validateEducationalItem`.
+- **FSRS-5 Spaced-Repetition Scheduler:** Upgraded SRS scheduling with target exam-date interval capping and full SM-2 review rating (`1–2`) backward compatibility.
+- **7-Skill CEFR Mastery & 1-Click Bookmarking:** Expanded learner proficiency tracking to 7 skills and added `📌 Merken (FSRS)` phrase bookmarking.
+- **Security & Parity Hardening:** Added CSRF Origin validation (`403 CSRF_ORIGIN_MISMATCH`), authentication brute-force rate limiting (`429 AUTH_RATE_LIMITED`), HSTS parity, and `tests/verify-transformation.mjs` (`8/8` checks). Bumped Service Worker cache to `deutschmeister-shell-v15`.
+
+## [4.0.0] - 2026-12-26 (commit `136d250`)
+### Changed
+- **Strict $0/Month Zero-Cost AI Architecture:** Configured 10 free-tier LLM providers (`gemini`, `groq`, `cerebras`, `sambanova`, `nvidia` dual-key, `zai`, `openrouter`, `cohere`, `puter`, `mistral`) with comma-separated `429` multi-key rotation sized for 6 active users × 1–2 hrs/day on Vercel Hobby + Neon Free Tier.
+- Disabled Anthropic & DeepSeek (commented out) and gated all paid providers (`openai`, `qwen`, `glm`, `together`, `huggingface`) and `/api/realtime-session` off on Vercel unless `ENABLE_PAID_PROVIDERS=true` / `ENABLE_OPENAI=true`.
+
 ## [3.2.0] - 2026-12-25
 ### Added
 - **Autonomous Self-Learning & Self-Improving System:**
