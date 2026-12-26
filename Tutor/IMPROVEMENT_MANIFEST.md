@@ -4,11 +4,11 @@
 
 ## Current Release Metadata
 - **Application:** DeutschMeister AI (AI Deutsch Tutor)
-- **Current Stable Version:** `4.2.0`
+- **Current Stable Version:** `4.3.0`
 - **Authoritative Code Repository:** `https://github.com/Mahmoud-Salem0/AI-Tutor-DE` (`main`, subdirectory `Tutor/`)
 - **Live Production URL:** `https://ai-tutor-de.vercel.app`
 - **Google Drive Knowledge & Recovery Package:** `DeutschMeister_AI_v3.1.0_Complete_Project_Documentation_Updated_2026-12-25.docx` (`https://drive.google.com/file/d/10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c/view?usp=drivesdk`)
-- **Service Worker Cache:** `deutschmeister-shell-v16`
+- **Service Worker Cache:** `deutschmeister-shell-v17`
 
 ## Autonomy Levels Policy
 - **Level 1 — Observe:** Collect and analyze runtime telemetry; detect recurring patterns; generate evidence-backed improvement proposals only.
@@ -32,7 +32,7 @@
 ```json
 {
   "manifestVersion": 1,
-  "stableVersion": "4.2.0",
+  "stableVersion": "4.3.0",
   "lastUpdatedAt": "2026-12-25T19:45:00.000Z",
   "driveRecoveryFileId": "10WLW9eEdDzXoFbPdhNITtW3c2aYirj5c",
   "approved": [
@@ -69,3 +69,7 @@
 }
 ```
 <!-- AUTONOMOUS_LEDGER_END -->
+## Future Improvements Roadmap (Queued for V4.4+)
+Saved per product owner direction (2026-12-26) for upcoming release cycles while maintaining the strict $0/month free-tier architecture:
+1. **Real-Learner Pilot & Telemetry Tuning:** Onboard the 6 active users on production (`https://ai-tutor-de.vercel.app`), collect 3–5 days of Live Voice, Interactive Reader, and Audio Sprint telemetry, and tune free-tier LLM provider weights, voice timing presets, and daily quotas via Admin → Autonomie (L1–L5) and AI-Nutzung.
+2. **Interactive Timed Exam Simulation & CEFR Certificates:** Extend `exam-governance.js` (Goethe-Institut, telc `Sprachbausteine`, ÖSD D-A-CH) into full timed section-by-section mock exams (Lesen, Hören, Schreiben, Sprechen) with official scoring rubrics and printable/downloadable CEFR readiness certificates.
