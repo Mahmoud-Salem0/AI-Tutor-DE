@@ -158,17 +158,17 @@ export const DEFAULT_PROVIDERS = [
     id: 'openrouter',
     name: 'OpenRouter (Multi-Model Gateway)',
     region: 'US / Global',
-    model: 'meta-llama/llama-3.3-70b-instruct:free',
-    fallbackModels: ['openrouter/free'],
+    model: 'openrouter/free',
+    fallbackModels: ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'],
     envKey: 'OPENROUTER_API_KEY',
     apiStyle: 'openai',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
     enabled: true,
     priority: 89,
     germanQualityScore: 88,
-    contextWindow: 128000,
+    contextWindow: 200000,
     estCostPer1kUsd: 0,
-    commercialUse: 'Varies by upstream model (:free routes)',
+    commercialUse: 'OpenRouter Free Models Router ($0)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
   {
@@ -248,6 +248,9 @@ export async function getProviderRegistry(env = process.env) {
   return DEFAULT_PROVIDERS.map((def) => {
     const ov = overrides.get(def.id) || {};
     const merged = { ...def, ...ov };
+    if (def.id === 'openrouter' && /^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(String(merged.model || '').trim())) {
+        merged.model = 'openrouter/free';
+    } 
     const hasCredential =
       def.id === 'self_hosted'
         ? Boolean(String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim())
@@ -581,24 +584,47 @@ export async function testProviderConnection(providerId, env = process.env) {
   if (!provider) return { ok: false, error: 'Provider nicht gefunden.' };
   if (!provider.configured) return { ok: false, error: `Umgebungsvariable ${provider.envKey} ist nicht gesetzt.` };
 
-  const res = await invokeSingleProvider(
-    provider,
-    {
-      systemPrompt: 'Antworte mit genau einem Wort: Bereit.',
-      messages: [{ role: 'user', content: 'Test' }],
-      maxTokens: 16,
-      temperature: 0
-    },
-    env
-  );
-  recordTelemetry(provider, { ...res, taskType: 'health_check' });
+  const candidateModels = [provider.model, ...(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])]
+    .filter((m, i, arr) => m && arr.indexOf(m) === i);
+}let lastRes = null;
+  let usedModel = provider.model;
+  for (const modelToUse of candidateModels) {
+    usedModel = modelToUse;
+    const activeProvider = modelToUse === provider.model ? provider : { ...provider, model: modelToUse };
+    const res = await invokeSingleProvider(
+      activeProvider,
+      {
+        systemPrompt: 'Antworte kurz auf Deutsch mit genau einem Wort: Bereit.',
+        messages: [{ role: 'user', content: 'Test' }],
+        maxTokens: 64,
+        temperature: 0
+      },
+      env
+    );
+    lastRes = res;
+    if (res.ok && String(res.text || '').trim()) {
+      recordTelemetry(activeProvider, { ...res, taskType: 'health_check' });
+      return {
+        ok: true,
+        providerId: provider.id,
+        model: modelToUse,
+        latencyMs: res.latencyMs,
+        httpStatus: res.httpStatus,
+        replyPreview: String(res.text || '').slice(0, 60),
+        error: ''
+      };
+    }
+    if (![402, 404, 429, 500, 502, 503, 504].includes(res.httpStatus)) break;
+  }
+  const failed = lastRes || { ok: false, httpStatus: 502, latencyMs: 0, error: 'Keine Antwort erhalten.' };
+  recordTelemetry(provider, { ...failed, taskType: 'health_check' });
   return {
-    ok: res.ok,
+    ok: false,
     providerId: provider.id,
-    model: provider.model,
-    latencyMs: res.latencyMs,
-    httpStatus: res.httpStatus,
-    replyPreview: res.ok ? String(res.text || '').slice(0, 60) : '',
-    error: res.ok ? '' : res.error
+    model: usedModel,
+    latencyMs: failed.latencyMs,
+    httpStatus: failed.httpStatus,
+    replyPreview: '',
+    error: failed.error || 'Leere Antwort vom Modell.'
   };
 }
