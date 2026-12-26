@@ -57,7 +57,8 @@ export const DEFAULT_PROVIDERS = [
     commercialUse: 'Allowed (API terms)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
-  {
+// Disabled in V4.0.0 (strict $0 free-tier routing)
+/*   {
     id: 'anthropic',
     name: 'Anthropic Claude',
     region: 'US',
@@ -72,7 +73,7 @@ export const DEFAULT_PROVIDERS = [
     estCostPer1kUsd: 0.001,
     commercialUse: 'Allowed (API terms)',
     taskRoles: ['grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
-  },
+  }, */
   {
     id: 'mistral',
     name: 'Mistral AI',
@@ -89,7 +90,8 @@ export const DEFAULT_PROVIDERS = [
     commercialUse: 'Allowed (EU GDPR-friendly)',
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization']
   },
-  {
+// Disabled in V4.0.0 (strict $0 free-tier routing)
+/* {
     id: 'deepseek',
     name: 'DeepSeek',
     region: 'CN',
@@ -104,7 +106,7 @@ export const DEFAULT_PROVIDERS = [
     estCostPer1kUsd: 0.00028,
     commercialUse: 'Allowed (check data residency)',
     taskRoles: ['grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
-  },
+  }, */
   {
     id: 'qwen',
     name: 'Qwen (Alibaba DashScope)',
@@ -349,11 +351,12 @@ export async function getProviderRegistry(env = process.env) {
     if (def.id === 'openrouter' && /^meta-llama\/llama-3\.3-70b-instruct(?::free)?$/i.test(String(merged.model || '').trim())) {
         merged.model = 'openrouter/free';
     } 
-    const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
+    const paidProviders = new Set(['openai', 'qwen', 'glm', 'together', 'huggingface']);
+    const allowPaidProviders = !env.VERCEL || String(env.ENABLE_PAID_PROVIDERS || '').toLowerCase() === 'true';
     const hasCredential =
       def.id === 'self_hosted'
         ? Boolean(String(env.SELF_HOSTED_LLM_URL || merged.endpoint || '').trim())
-        : def.id === 'openai' && !allowOpenAi
+        : paidProviders.has(def.id) && !allowPaidProviders
           ? false
           : Boolean(String(env[def.envKey] || '').trim());
     const memT = getTelemetry(def.id);
