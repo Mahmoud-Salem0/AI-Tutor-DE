@@ -1,5 +1,5 @@
 /* DeutschMeister AI — Service Worker (Offline App Shell + Network-Only Live API) */
-const CACHE_NAME = 'deutschmeister-shell-v15';
+const CACHE_NAME = 'deutschmeister-shell-v16';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -11,6 +11,9 @@ const PRECACHE_ASSETS = [
   '/js/engine/word-lookup.js',
   '/js/engine/state.js',
   '/js/engine/live-voice.js',
+  '/js/engine/vad-gate.js',
+  '/js/engine/reader.js',
+  '/js/engine/commute-sprint.js',
   '/js/engine/speech.js',
   '/js/engine/linguistics.js',
   '/js/data/modules-data.js',
