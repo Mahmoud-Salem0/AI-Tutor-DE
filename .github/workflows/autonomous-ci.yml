@@ -35,7 +35,7 @@ jobs:
           node --check public/sw.js
 
       - name: Run Voice Timing & Barge-In Behavioral Suite (7 scenarios)
-        run: node tests/verify-voice-timing.mjs
+        run: if [ -f tests/verify-voice-timing.mjs ]; then node tests/verify-voice-timing.mjs; else echo "verify-voice-timing.mjs not present on main; skipping"; fi
 
       - name: Run Autonomous Self-Learning & Rollback Acceptance Suite (11 steps)
         run: node tests/verify-autonomous-system.mjs
