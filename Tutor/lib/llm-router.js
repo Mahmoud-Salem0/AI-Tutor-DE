@@ -155,6 +155,40 @@ export const DEFAULT_PROVIDERS = [
     taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
   },
   {
+    id: 'cerebras',
+    name: 'Cerebras (Llama 3.3 70B)',
+    region: 'US / Open-Weight',
+    model: 'llama-3.3-70b',
+    fallbackModels: ['llama3.1-8b'],
+    envKey: 'CEREBRAS_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.cerebras.ai/v1/chat/completions',
+    enabled: true,
+    priority: 93,
+    germanQualityScore: 90,
+    contextWindow: 131072,
+    estCostPer1kUsd: 0,
+    commercialUse: 'Llama 3.3 Community License',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
+    id: 'sambanova',
+    name: 'SambaNova (Llama 3.3 70B)',
+    region: 'US / Open-Weight',
+    model: 'Meta-Llama-3.3-70B-Instruct',
+    fallbackModels: ['Meta-Llama-3.1-8B-Instruct'],
+    envKey: 'SAMBANOVA_API_KEY',
+    apiStyle: 'openai',
+    endpoint: 'https://api.sambanova.ai/v1/chat/completions',
+    enabled: true,
+    priority: 90,
+    germanQualityScore: 89,
+    contextWindow: 131072,
+    estCostPer1kUsd: 0,
+    commercialUse: 'Llama 3.3 Community License',
+    taskRoles: ['live_voice', 'grammar_analysis', 'translation', 'session_report', 'summarization', 'recommendations']
+  },
+  {
     id: 'openrouter',
     name: 'OpenRouter (Multi-Model Gateway)',
     region: 'US / Global',
@@ -433,9 +467,25 @@ function recordTelemetry(provider, { ok, latencyMs, httpStatus, estTokens = 300,
   }
 }
 
-async function invokeSingleProvider(provider, { systemPrompt, messages, maxTokens = 450, temperature = 0.55 }, env = process.env, fetchImpl = fetch) {
+const routerKeyCursors = new Map();
+
+function parseRouterKeyPool(raw) {
+  return String(raw || '')
+    .split(/[,\r\n]+/)
+    .map((k) => k.trim())
+    .filter((k, i, arr) => k && arr.indexOf(k) === i);
+}
+
+function rotateRouterKeys(pool, providerId = 'default') {
+  if (!Array.isArray(pool) || pool.length <= 1) return Array.isArray(pool) ? pool : [];
+  const start = (routerKeyCursors.get(providerId) || 0) % pool.length;
+  routerKeyCursors.set(providerId, (start + 1) % pool.length);
+  return [...pool.slice(start), ...pool.slice(0, start)];
+}
+
+async function invokeSingleProvider(provider, { systemPrompt, messages, maxTokens = 450, temperature = 0.55 }, env = process.env, fetchImpl = fetch, apiKeyOverride = '') {
   const started = Date.now();
-  const apiKey = String(env[provider.envKey] || '').trim();
+  const apiKey = String(apiKeyOverride || parseRouterKeyPool(env[provider.envKey])[0] || '').trim();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 14_000);
 
@@ -568,37 +618,44 @@ export async function routeCompletion(
   const compactMessages = compactMessagesForTask(messages, taskType);
   const attempts = [];
   for (const provider of ranked) {
-const candidateModels = [provider.model, ...(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])]
+    const candidateModels = [provider.model, ...(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])]
       .filter((m, i, arr) => m && arr.indexOf(m) === i);
+    const keyPool = rotateRouterKeys(parseRouterKeyPool(env[provider.envKey]), provider.id);
+    const keysToTry = keyPool.length > 0 ? keyPool : [''];
     let lastRes = null;
     for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
       const modelToUse = candidateModels[mIdx];
       const activeProvider = modelToUse === provider.model ? provider : { ...provider, model: modelToUse };
-      const res = await invokeSingleProvider(activeProvider, { systemPrompt, messages: compactMessages, maxTokens, temperature }, env, fetchImpl);
-      lastRes = res;
-      attempts.push({
-        providerId: provider.id,
-        model: modelToUse,
-        ok: res.ok,
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        error: res.ok ? '' : res.error
-      });
-      if (res.ok && res.text) {
-        recordTelemetry(activeProvider, { ...res, taskType });
-        return {
-          ok: true,
-          status: 200,
+      for (let kIdx = 0; kIdx < keysToTry.length; kIdx += 1) {
+        const res = await invokeSingleProvider(activeProvider, { systemPrompt, messages: compactMessages, maxTokens, temperature }, env, fetchImpl, keysToTry[kIdx]);
+        lastRes = res;
+        attempts.push({
           providerId: provider.id,
-          providerName: provider.name,
           model: modelToUse,
+          ok: res.ok,
+          httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          text: res.text,
-          fallbackUsed: attempts.length > 1,
-          attempts
-        };
+          error: res.ok ? '' : res.error
+        });
+        if (res.ok && res.text) {
+          recordTelemetry(activeProvider, { ...res, taskType });
+          return {
+            ok: true,
+            status: 200,
+            providerId: provider.id,
+            providerName: provider.name,
+            model: modelToUse,
+            latencyMs: res.latencyMs,
+            text: res.text,
+            fallbackUsed: attempts.length > 1,
+            attempts
+          };
+        }
+        if (![429, 401, 403].includes(res.httpStatus)) {
+          break;
+        }
       }
-      if (![402, 404, 429, 500, 502, 503, 504].includes(res.httpStatus)) {
+      if (lastRes && ![402, 404, 429, 500, 502, 503, 504].includes(lastRes.httpStatus)) {
         break;
       }
     }
