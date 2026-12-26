@@ -3,6 +3,7 @@
  */
 
 import { isEmbeddedIframe, pickFemaleGermanVoice, stopSpeaking } from './speech.js';
+import { AdaptiveVadGate } from './vad-gate.js';
 
 const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -63,6 +64,7 @@ export class LiveVoiceSession {
     this.noiseFloorRms = 0.015;
     this.bargeInFrames = 0;
     this.speakingStartedAt = 0;
+    this.vadGate = new AdaptiveVadGate({ initialNoiseFloor: 0.015 });
 
     // Continuous SpeechRecognition + Adaptive EOT
     this.recognition = null;
@@ -128,6 +130,14 @@ export class LiveVoiceSession {
 
   getMetrics() {
     return this.lastMetrics;
+  }
+
+  getVadStats() {
+    return this.vadGate ? this.vadGate.getStats() : null;
+  }
+
+  attachSileroOnnx(predictorFn) {
+    if (this.vadGate) this.vadGate.attachSileroOnnx(predictorFn);
   }
 
   primeAudio() {
@@ -292,34 +302,32 @@ export class LiveVoiceSession {
     source.connect(this.analyser);
 
     const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
+    const freqArray = new Uint8Array(this.analyser.frequencyBinCount);
     const loop = () => {
       if (!this.active || !this.analyser) return;
       this.analyser.getByteTimeDomainData(dataArray);
+      this.analyser.getByteFrequencyData(freqArray);
 
-      let sum = 0;
-      for (let i = 0; i < dataArray.length; i += 1) {
-        const v = (dataArray[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / dataArray.length);
-      this.cb.onAudioLevel?.(rms, dataArray);
-
-      this.processAudioLevel(rms);
+      const vadRes = this.vadGate.evaluateFrame(dataArray, freqArray);
+      const rms = vadRes.rms;
+      this.cb.onAudioLevel?.(rms, dataArray, vadRes);
+      this.processAudioLevel(rms, vadRes);
 
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
   }
 
-  processAudioLevel(rms) {
+  processAudioLevel(rms, vadRes = null) {
     if (!this.active || this.paused) return;
     const now = Date.now();
     if ((this.state === 'listening' || this.state === 'waiting') && !this.isSpeakingTts && rms < 0.06) {
-      this.noiseFloorRms = this.noiseFloorRms * 0.96 + rms * 0.04;
+      this.noiseFloorRms = vadRes ? vadRes.noiseFloorRms : this.noiseFloorRms * 0.96 + rms * 0.04;
     }
     if (!this.isSpeakingTts && (this.state === 'listening' || this.state === 'waiting' || this.state === 'interrupted')) {
       const speechThreshold = Math.max(0.035, this.noiseFloorRms * 2.2);
-      if (rms > speechThreshold) {
+      const speechDetected = vadRes ? vadRes.isSpeech : rms > speechThreshold;
+      if (speechDetected) {
         this._isUserSpeakingMic = true;
         this._lastVoiceEnergyAt = now;
       } else if (now - this._lastVoiceEnergyAt > 450) {
