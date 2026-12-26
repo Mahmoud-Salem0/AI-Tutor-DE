@@ -50,6 +50,7 @@ jobs:
           node tests/verify-v42.mjs
           node tests/verify-transformation.mjs
           node tests/verify-v43.mjs
+          node tests/verify-v431-mobile.mjs
 
       - name: Run Core, V2 & V3.1.0 Regression Suites (29 checks)
         run: |
