@@ -5,7 +5,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /[äöüÄÖÜ]/,
     tipDe: 'Runde die Lippen deutlich bei „ö“ (wie o, aber Zunge wie e) und „ü“ (wie u, aber Zunge wie i).',
     tipEn: 'Round your lips firmly for ö (say "e" with rounded "o" lips) and ü (say "ee" with rounded "oo" lips).',
-    tipAr: 'ضم الشفتين بوضوح عند نطق ö و ü مع بقاء اللسان للأمام مثل نطق e و i.'
+    tipAr: '\u0636\u0645 \u0627\u0644\u0634\u0641\u062a\u064a\u0646 \u0628\u0648\u0636\u0648\u062d \u0639\u0646\u062f \u0646\u0637\u0642 \u00f6 \u0648 \u00fc \u0645\u0639 \u0628\u0642\u0627\u0621 \u0627\u0644\u0644\u0633\u0627\u0646 \u0644\u0644\u0623\u0645\u0627\u0645 \u0645\u062b\u0644 \u0646\u0637\u0642 e \u0648 i.'
   },
   {
     id: 'ich_ach_laut',
@@ -13,7 +13,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /ch/i,
     tipDe: 'Nach i/e/ä/ö/ü weiches „ch“ (Ich-Laut /ç/ wie in „ich“); nach a/o/u/au raues „ch“ (Ach-Laut /x/ wie in „Buch“).',
     tipEn: 'Use soft palatal /ç/ after i/e/ä/ö/ü (ich, möchte) and guttural /x/ after a/o/u/au (Buch, machen).',
-    tipAr: 'ينطق ch ناعمًا بعد i/e/ä/ö/ü (مثل ich) وحلقيًا مثل حرف الخاء بعد a/o/u/au (مثل Buch).'
+    tipAr: '\u064a\u0646\u0637\u0642 ch \u0646\u0627\u0639\u0645\u064b\u0627 \u0628\u0639\u062f i/e/\u00e4/\u00f6/\u00fc (\u0645\u062b\u0644 ich) \u0648\u062d\u0644\u0642\u064a\u064b\u0627 \u0645\u062b\u0644 \u062d\u0631\u0641 \u0627\u0644\u062e\u0627\u0621 \u0628\u0639\u062f a/o/u/au (\u0645\u062b\u0644 Buch).'
   },
   {
     id: 'sch_st_sp',
@@ -21,7 +21,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /(?:sch|\bst|\bsp)/i,
     tipDe: '„sch“ sowie „st-“ und „sp-“ am Wortanfang werden immer wie deutsches „sch“ (/ʃ/) gesprochen (z. B. Straße, sprechen).',
     tipEn: 'Pronounce "sch" and word-initial "st-" / "sp-" with a clear "sh" (/ʃ/) sound (Straße, sprechen).',
-    tipAr: 'ينطق المقطع sch وكذلك st و sp في بداية الكلمة بصوت الشين الواضح (ش).'
+    tipAr: '\u064a\u0646\u0637\u0642 \u0627\u0644\u0645\u0642\u0637\u0639 sch \u0648\u0643\u0630\u0644\u0643 st \u0648 sp \u0641\u064a \u0628\u062f\u0627\u064a\u0629 \u0627\u0644\u0643\u0644\u0645\u0629 \u0628\u0635\u0648\u062a \u0627\u0644\u0634\u064a\u0646 \u0627\u0644\u0648\u0627\u0636\u062d (\u0634).'
   },
   {
     id: 'ei_ie_diphthong',
@@ -29,7 +29,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /(?:ei|ie)/i,
     tipDe: '„ei“ klingt wie /aɪ̯/ (mein, Zeit); „ie“ ist immer ein langes, klares /iː/ (wie, spielen).',
     tipEn: '"ei" sounds like English "eye" (/aɪ̯/), while "ie" is always a long "ee" (/iː/).',
-    tipAr: 'المقطع ei يُنطق «آي» (مثل Zeit)، بينما ie يُنطق ياءً ممدودة طويلة (مثل wie).'
+    tipAr: '\u0627\u0644\u0645\u0642\u0637\u0639 ei \u064a\u064f\u0646\u0637\u0642 \u00ab\u0622\u064a\u00bb (\u0645\u062b\u0644 Zeit)\u060c \u0628\u064a\u0646\u0645\u0627 ie \u064a\u064f\u0646\u0637\u0642 \u064a\u0627\u0621\u064b \u0645\u0645\u062f\u0648\u062f\u0629 \u0637\u0648\u064a\u0644\u0629 (\u0645\u062b\u0644 wie).'
   },
   {
     id: 'z_tz_affricate',
@@ -37,7 +37,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /(?:tz|z)/i,
     tipDe: 'Deutsches „z“ und „tz“ klingen immer scharf wie „ts“ (/t͡s/ in Zeit, Platz) — nie stimmhaft wie englisches z.',
     tipEn: 'German "z" and "tz" are always a sharp "ts" (/t͡s/, as in "cats"), never a buzzing English "z".',
-    tipAr: 'حرف z و tz في الألمانية يُنطق دائمًا «تس» حادًا (مثل Zeit) وليس زايًا.'
+    tipAr: '\u062d\u0631\u0641 z \u0648 tz \u0641\u064a \u0627\u0644\u0623\u0644\u0645\u0627\u0646\u064a\u0629 \u064a\u064f\u0646\u0637\u0642 \u062f\u0627\u0626\u0645\u064b\u0627 \u00ab\u062a\u0633\u00bb \u062d\u0627\u062f\u064b\u0627 (\u0645\u062b\u0644 Zeit) \u0648\u0644\u064a\u0633 \u0632\u0627\u064a\u064b\u0627.'
   },
   {
     id: 'pf_cluster',
@@ -45,7 +45,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /pf/i,
     tipDe: 'Sprich beide Laute eng verbunden: erst kurzes „p“, sofort gefolgt von „f“ (Apfel, Pflicht).',
     tipEn: 'Articulate both consonants smoothly together: quick "p" immediately releasing into "f" (Apfel, Pferd).',
-    tipAr: 'انطق الحرفين معًا بسرعة دون فصل: p خفيفة يتبعها فورًا f (مثل Apfel).'
+    tipAr: '\u0627\u0646\u0637\u0642 \u0627\u0644\u062d\u0631\u0641\u064a\u0646 \u0645\u0639\u064b\u0627 \u0628\u0633\u0631\u0639\u0629 \u062f\u0648\u0646 \u0641\u0635\u0644: p \u062e\u0641\u064a\u0641\u0629 \u064a\u062a\u0628\u0639\u0647\u0627 \u0641\u0648\u0631\u064b\u0627 f (\u0645\u062b\u0644 Apfel).'
   },
   {
     id: 'eszett_sharp_s',
@@ -53,7 +53,7 @@ export const GERMAN_PHONEME_RULES = [
     pattern: /(?:ß|ss)/i,
     tipDe: '„ß“ steht nach langem Vokal (Straße) und klingt immer stimmlos scharf /s/; „ss“ folgt auf kurzen Vokal (Wasser).',
     tipEn: '"ß" follows a long vowel and is always a crisp voiceless /s/ (Straße); "ss" follows a short vowel (Wasser).',
-    tipAr: 'حرف ß يأتي بعد حركة طويلة ويُنطق سينًا حادة غير مجهورة، بينما ss يأتي بعد حركة قصيرة.'
+    tipAr: '\u062d\u0631\u0641 \u00df \u064a\u0623\u062a\u064a \u0628\u0639\u062f \u062d\u0631\u0643\u0629 \u0637\u0648\u064a\u0644\u0629 \u0648\u064a\u064f\u0646\u0637\u0642 \u0633\u064a\u0646\u064b\u0627 \u062d\u0627\u062f\u0629 \u063a\u064a\u0631 \u0645\u062c\u0647\u0648\u0631\u0629\u060c \u0628\u064a\u0646\u0645\u0627 ss \u064a\u0623\u062a\u064a \u0628\u0639\u062f \u062d\u0631\u0643\u0629 \u0642\u0635\u064a\u0631\u0629.'
   }
 ];
 
