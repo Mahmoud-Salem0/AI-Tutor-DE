@@ -295,7 +295,7 @@ export class LiveVoiceSession {
   _initAudioVisualizerAndBargeIn() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx || !this.mediaStream) return;
-    this.audioCtx = new AudioCtx();
+    this.audioCtx = new AudioCtx(); if (this.audioCtx.state === 'suspended' && typeof this.audioCtx.resume === 'function') { this.audioCtx.resume().catch(() => {}); }
     const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
     this.analyser = this.audioCtx.createAnalyser();
     this.analyser.fftSize = 256;
@@ -494,7 +494,7 @@ export class LiveVoiceSession {
   _startContinuousRecognition() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      this.cb.onError?.('Kontinuierliche Spracherkennung erfordert Chrome oder Edge. Du kannst weiterhin tippen.');
+      if (typeof MediaRecorder !== 'undefined' && this.mediaStream && typeof fetch === 'function') { this._startMediaRecorderFallback(); return; } const isIosChrome = typeof navigator !== 'undefined' && /CriOS/i.test(navigator.userAgent || ''); this.cb.onError?.(isIosChrome ? 'Kontinuierliche Spracherkennung auf iOS Chrome erfordert Mikrofonzugriff.' : 'Kontinuierliche Spracherkennung erfordert Chrome oder Edge. Du kannst weiterhin tippen.');
       return;
     }
     const rec = new SR();
@@ -561,15 +561,7 @@ export class LiveVoiceSession {
       }
     };
 
-    rec.onend = () => {
-      if (this.active && !this.paused && !this.isSpeakingTts && this.transport === 'streaming-vad') {
-        try {
-          rec.start();
-        } catch {
-          // Already restarting
-        }
-      }
-    };
+    rec.onend = () => { clearTimeout(this._recRestartTimer); if (this.active && !this.paused && !this.isSpeakingTts && this.transport === 'streaming-vad') { this._recRestartTimer = setTimeout(() => { if (!this.active || this.paused || this.isSpeakingTts || this.transport !== 'streaming-vad') return; try { rec.start(); } catch { /* Already restarting */ } }, 200); } };
 
     try {
       rec.start();
@@ -578,7 +570,7 @@ export class LiveVoiceSession {
     }
   }
 
-  async submitTextTurn(text) {
+  _startMediaRecorderFallback() { this.transport = 'mediarecorder-stt'; this._mrChunks = []; const mimeCandidates = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm']; const mimeType = (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') ? (mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '') : ''; const startChunk = () => { if (!this.active || this.paused || this.isSpeakingTts || !this.mediaStream) return; try { const mr = mimeType ? new MediaRecorder(this.mediaStream, { mimeType }) : new MediaRecorder(this.mediaStream); this._mediaRecorder = mr; this._mrChunks = []; let speechStarted = false; let silenceMs = 0; mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) this._mrChunks.push(ev.data); }; mr.onstop = async () => { const chunks = this._mrChunks || []; this._mrChunks = []; this._mediaRecorder = null; if (!speechStarted || !chunks.length || !this.active || this.paused) { if (this.active && !this.paused && !this.isSpeakingTts) setTimeout(startChunk, 250); return; } try { const recMime = mr.mimeType || mimeType || 'audio/webm'; const blob = new Blob(chunks, { type: recMime }); const b64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onloadend = () => { const s = String(r.result || ''); resolve(s.includes(',') ? s.slice(s.indexOf(',') + 1) : s); }; r.onerror = () => reject(new Error('read')); r.readAsDataURL(blob); }); const resp = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audioBase64: b64, mimeType: recMime, language: 'de' }) }); if (resp.ok) { const data = await resp.json(); const text = String(data?.text || '').trim(); if (text) this._processUserTurn(text, 1800); } } catch { /* ignore transient STT error */ } if (this.active && !this.paused && !this.isSpeakingTts) setTimeout(startChunk, 250); }; mr.start(250); clearInterval(this._mrPollTimer); this._mrPollTimer = setInterval(() => { if (!this.active || this.paused || this.isSpeakingTts || !this._mediaRecorder || this._mediaRecorder.state !== 'recording') { clearInterval(this._mrPollTimer); return; } const level = Number(this.lastRms || 0); if (level > 0.025) { speechStarted = true; silenceMs = 0; } else if (speechStarted) { silenceMs += 150; if (silenceMs >= 1100) { clearInterval(this._mrPollTimer); try { this._mediaRecorder.stop(); } catch { /* ignore */ } } } }, 150); } catch { const isIosChrome = typeof navigator !== 'undefined' && /CriOS/i.test(navigator.userAgent || ''); this.cb.onError?.(isIosChrome ? 'MediaRecorder-Spracherkennung auf iOS Chrome nicht verfügbar.' : 'MediaRecorder-Spracherkennung nicht verfügbar.'); } }; startChunk(); } async submitTextTurn(text) {
     const clean = String(text || '').trim();
     if (!clean) return;
     this.primeAudio();
@@ -1079,8 +1071,7 @@ export class LiveVoiceSession {
   stop() {
     this.active = false;
     this.paused = false;
-    this.waitingForUser = false;
-    clearTimeout(this.silenceTimer);
+    this.waitingForUser = false; clearTimeout(this.silenceTimer); clearTimeout(this._recRestartTimer); this._recRestartTimer = null; clearInterval(this._mrPollTimer); this._mrPollTimer = null; if (this._mediaRecorder) { try { if (this._mediaRecorder.state !== 'inactive') this._mediaRecorder.stop(); } catch { /* ignore */ } this._mediaRecorder = null; }
     cancelAnimationFrame(this.rafId);
     this.interruptAiSpeech(false);
     try {
