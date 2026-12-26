@@ -623,7 +623,7 @@ export async function testProviderConnection(providerId, env = process.env) {
 
   const candidateModels = [provider.model, ...(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])]
     .filter((m, i, arr) => m && arr.indexOf(m) === i);
-}let lastRes = null;
+  let lastRes = null;
   let usedModel = provider.model;
   for (const modelToUse of candidateModels) {
     usedModel = modelToUse;
