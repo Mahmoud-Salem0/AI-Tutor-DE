@@ -6,6 +6,7 @@ import { checkRateLimit, getBackendCapabilities, handleTutorRequest, streamTutor
 import { handleLiveKitTokenRequest } from './api/livekit-token.js';
 import { handleRealtimeSessionRequest } from './api/realtime-session.js';
 import { handleTtsRequest } from './api/tts.js';
+import { handleSttRequest } from './api/stt.js';;
 import { handleV2ApiRequest } from './lib/v2-router.js';
 import { authenticateRequest, userHasTabAccess } from './lib/auth.js';
 import { buildContinuityContext, getUserMemory } from './lib/memory-engine.js';
@@ -213,6 +214,25 @@ export function createServer() {
       try {
         const body = await readJsonBody(req);
         const out = await handleTtsRequest(body, process.env);
+        res.writeHead(out.status, { 'Content-Type': out.contentType, 'Cache-Control': 'no-store' });
+        res.end(out.body);
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message || 'Bad request' }));
+      }
+      return;
+    }
+
+    // 2c. /api/stt (POST zero-cost Groq Whisper STT fallback for iOS Chrome / Firefox)
+    if (pathname === '/api/stt') {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Method not allowed' }));
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, 6 * 1024 * 1024);
+        const out = await handleSttRequest(body, process.env);
         res.writeHead(out.status, { 'Content-Type': out.contentType, 'Cache-Control': 'no-store' });
         res.end(out.body);
       } catch (err) {
