@@ -65,14 +65,16 @@ export function getBackendCapabilities(env = process.env) {
   const hasMistral = parseApiKeyPool(env.MISTRAL_API_KEY).length > 0;
   const hasOpenRouter = parseApiKeyPool(env.OPENROUTER_API_KEY).length > 0;
   const hasNvidia = parseApiKeyPool(env.NVIDIA_API_KEY).length > 0;
+  const hasZai = parseApiKeyPool(env.ZAI_API_KEY).length > 0;
   const hasCohere = parseApiKeyPool(env.COHERE_API_KEY).length > 0;
+  const hasPuter = parseApiKeyPool(env.PUTER_AUTH_TOKEN).length > 0;
   const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
   const hasOpenAI = allowOpenAi && parseApiKeyPool(env.OPENAI_API_KEY).length > 0;
   const hasLiveKit = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET);
-  const anyAi = hasGemini || hasGroq || hasCerebras || hasSambanova || hasNvidia || hasOpenRouter || hasCohere || hasMistral || hasOpenAI;
+  const anyAi = hasGemini || hasGroq || hasCerebras || hasSambanova || hasNvidia || hasZai || hasOpenRouter || hasCohere || hasPuter || hasMistral || hasOpenAI;
   const activeProvider = (
     env.AI_PROVIDER ||
-    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasCerebras ? 'cerebras' : hasSambanova ? 'sambanova' : hasNvidia ? 'nvidia' : hasOpenRouter ? 'openrouter' : hasCohere ? 'cohere' : hasMistral ? 'mistral' : hasOpenAI ? 'openai' : 'unconfigured')
+    (hasGemini ? 'gemini' : hasGroq ? 'groq' : hasCerebras ? 'cerebras' : hasSambanova ? 'sambanova' : hasNvidia ? 'nvidia' : hasZai ? 'zai' : hasOpenRouter ? 'openrouter' : hasCohere ? 'cohere' : hasPuter ? 'puter' : hasMistral ? 'mistral' : hasOpenAI ? 'openai' : 'unconfigured')
   ).trim().toLowerCase();
 
   return {
@@ -84,8 +86,10 @@ export function getBackendCapabilities(env = process.env) {
       hasCerebras ? 'cerebras' : null,
       hasSambanova ? 'sambanova' : null,
       hasNvidia ? 'nvidia' : null,
+      hasZai ? 'zai' : null,
       hasOpenRouter ? 'openrouter' : null,
       hasCohere ? 'cohere' : null,
+      hasPuter ? 'puter' : null,
       hasMistral ? 'mistral' : null,
       hasOpenAI ? 'openai' : null
     ].filter(Boolean),
@@ -134,11 +138,19 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
     'nvidia',
     [
       String(env.NVIDIA_MODEL || 'moonshotai/kimi-k3.1-pro').trim(),
+      'thinkingmachines/inkling-2-mini',
       'nvidia/nemotron-3.5-super-vl-120b-a12b',
       'poolside/laguna-xs-2.1'
     ],
     'https://integrate.api.nvidia.com/v1/chat/completions',
     env.NVIDIA_API_KEY
+  );
+
+  pushPool(
+    'zai',
+    [String(env.ZAI_MODEL || 'glm-4.5-flash').trim(), 'glm-4.7-flash'],
+    'https://api.z.ai/api/paas/v4/chat/completions',
+    env.ZAI_API_KEY
   );
 
   const rawOrModel = String(env.OPENROUTER_MODEL || '').trim();
@@ -159,6 +171,13 @@ export function buildOpenAiCompatFallbackChain(env = process.env) {
     [String(env.COHERE_MODEL || 'command-a-03-2025').trim(), 'command-r-08-2024'],
     'https://api.cohere.ai/compatibility/v1/chat/completions',
     env.COHERE_API_KEY
+  );
+
+  pushPool(
+    'puter',
+    [String(env.PUTER_MODEL || 'gpt-5.4-nano').trim(), 'gpt-4o-mini'],
+    'https://api.puter.com/puterai/openai/v1/chat/completions',
+    env.PUTER_AUTH_TOKEN
   );
 
   pushPool(
