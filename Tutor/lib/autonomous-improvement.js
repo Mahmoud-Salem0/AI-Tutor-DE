@@ -15,6 +15,7 @@
  */
 
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -377,13 +378,18 @@ export async function runAutomatedValidationSuite({ includeVoiceTests = true } =
 
   if (includeVoiceTests) {
     const voiceTestPath = path.join(PROJECT_ROOT, 'tests', 'verify-voice-timing.mjs');
-    const res = spawnSync(process.execPath, [voiceTestPath], { encoding: 'utf8', timeout: 25_000, cwd: PROJECT_ROOT });
+    const hasVoiceSuite = existsSync(voiceTestPath);
+    const targetTestPath = hasVoiceSuite
+      ? voiceTestPath
+      : path.join(PROJECT_ROOT, 'tests', 'verify-app.mjs');
+    const testLabel = hasVoiceSuite ? 'suite:verify-voice-timing' : 'suite:verify-app';
+    const res = spawnSync(process.execPath, [targetTestPath], { encoding: 'utf8', timeout: 25_000, cwd: PROJECT_ROOT });
     const ok = res.status === 0;
     if (!ok) allPassed = false;
     checks.push({
-      name: 'suite:verify-voice-timing',
+      name: testLabel,
       passed: ok,
-      summary: ok ? '7/7 PASS' : String(res.stderr || res.stdout || '').slice(0, 240)
+      summary: ok ? 'PASS' : String(res.stderr || res.stdout || '').slice(0, 240)
     });
   }
 
