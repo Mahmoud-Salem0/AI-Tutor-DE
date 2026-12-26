@@ -4,12 +4,13 @@
  */
 
 export async function handleRealtimeSessionRequest(body = {}, env = process.env) {
-  if (!env.OPENAI_API_KEY) {
+  const allowOpenAi = !env.VERCEL || String(env.ENABLE_OPENAI || '').toLowerCase() === 'true';
+  if (!allowOpenAi || !env.OPENAI_API_KEY) {
     return {
       status: 200,
       body: {
         configured: false,
-        error: 'WebRTC Realtime erfordert OPENAI_API_KEY auf dem Server (oder LiveKit Agents).'
+        error: 'WebRTC Realtime ist deaktiviert (Browser-Sprachmodus + kostenloser Multi-LLM-Router aktiv).'
       }
     };
   }
