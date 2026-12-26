@@ -79,16 +79,17 @@ await test('6. parseImportedReaderText strips Markdown syntax and counts words c
   assert.ok(parsed.wordCount >= 8);
 });
 
-await test('7. Service Worker v17 precaches pronunciation.js and V4.3.0 versions match', () => {
+await test('7. Service Worker v17+ precaches pronunciation.js and V4.3.x versions match', () => {
   const sw = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
-  assert.ok(sw.includes('deutschmeister-shell-v17'));
+  const swMatch = sw.match(/deutschmeister-shell-v(\d+)/);
+  assert.ok(swMatch && Number(swMatch[1]) >= 17);
   assert.ok(sw.includes('/js/engine/pronunciation.js'));
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '4.3.0');
+  assert.match(pkg.version, /^4\.[3-9]\.\d+$/);
   const html = fs.readFileSync(path.join(rootDir, 'public/index.html'), 'utf8');
-  assert.ok(html.includes('v4.3.0'));
+  assert.ok(html.includes('v' + pkg.version));
   const manifest = fs.readFileSync(path.join(rootDir, 'IMPROVEMENT_MANIFEST.md'), 'utf8');
-  assert.ok(manifest.includes('"stableVersion": "4.3.0"'));
+  assert.ok(manifest.includes('"stableVersion": "' + pkg.version + '"'));
   assert.ok(manifest.includes('Future Improvements Roadmap'));
 });
 
