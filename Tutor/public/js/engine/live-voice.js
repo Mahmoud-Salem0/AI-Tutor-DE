@@ -109,6 +109,7 @@ export class LiveVoiceSession {
     this.voiceName = '';
     this.learnerWeaknesses = [];
     this.continuityContext = '';
+    this.isAuthenticated = false;
     this.history = [];
 
     // Live Latency Telemetry
@@ -620,6 +621,7 @@ export class LiveVoiceSession {
 
     this._userAborted = false;
     // Check per-user AI quota before opening Edge SSE stream
+    if (this.isAuthenticated) {
     try {
       const qResp = await fetch('/api/usage/me', { method: 'GET', credentials: 'same-origin' });
       if (gen !== this._playbackGen) return;
@@ -635,6 +637,7 @@ export class LiveVoiceSession {
       }
     } catch {
       // Non-blocking if unauthenticated or offline
+    }
     }
 
     if (gen !== this._playbackGen) return;
