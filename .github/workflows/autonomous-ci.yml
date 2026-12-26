@@ -45,7 +45,9 @@ jobs:
         run: if [ -f tests/verify-voice-timing.mjs ]; then node tests/verify-voice-timing.mjs; else echo "verify-voice-timing.mjs not present on main; skipping"; fi
 
       - name: Run Autonomous Self-Learning & Rollback Acceptance Suite (11 steps)
-        run: node tests/verify-autonomous-system.mjs
+        run: |
+          node tests/verify-autonomous-system.mjs
+          node tests/verify-v42.mjs
 
       - name: Run Core, V2 & V3.1.0 Regression Suites (29 checks)
         run: |
