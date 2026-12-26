@@ -61,6 +61,7 @@ const DEFAULT_STATE = {
   examHistory: [],
   srs: {},
   customVocab: [],
+  wordStatus: {}, // { [normalizedGermanWord]: 'new' | 'learning' | 'known' }
   conversationHistory: [] // { date, scenario, turns, correctionsCount }
 };
 
@@ -100,6 +101,7 @@ export function loadState() {
     examHistory: Array.isArray(parsed?.examHistory) ? parsed.examHistory : [],
     srs: { ...(parsed?.srs || {}) },
     customVocab: Array.isArray(parsed?.customVocab) ? parsed.customVocab : [],
+    wordStatus: { ...(parsed?.wordStatus || {}) },
     conversationHistory: Array.isArray(parsed?.conversationHistory) ? parsed.conversationHistory : []
   };
 
@@ -322,6 +324,34 @@ export function savePhraseToSrs(phraseDe, translation = '', contextSentence = ''
     pos: 'Ausdruck',
     source: 'Live-Sprachtutor (FSRS)',
   });
+}
+
+export function setWordStatus(word, status = 'learning') {
+  const st = loadState();
+  const key = String(word || '')
+    .trim()
+    .replace(/^[^A-Za-zÄÖÜäöüß]+|[^A-Za-zÄÖÜäöüß]+$/g, '')
+    .toLowerCase();
+  if (!key) return null;
+  const valid = status === 'known' || status === 'learning' ? status : 'new';
+  if (!st.wordStatus || typeof st.wordStatus !== 'object') st.wordStatus = {};
+  if (valid === 'new') {
+    delete st.wordStatus[key];
+  } else {
+    st.wordStatus[key] = valid;
+  }
+  saveState();
+  return { key, status: valid };
+}
+
+export function getWordStatusCounts() {
+  const st = loadState();
+  const entries = Object.values(st.wordStatus || {});
+  return {
+    learning: entries.filter((s) => s === 'learning').length,
+    known: entries.filter((s) => s === 'known').length,
+    trackedTotal: entries.length
+  };
 }
 
 export function getPersonalizedRecommendations() {
